@@ -183,7 +183,7 @@ export default function Folders() {
             ListHeaderComponent={
               children.length ? (
                 <Label style={{ fontSize: 12, color: colors.secondary, marginBottom: 8 }}>Folders</Label>
-              ) : null
+              ) : undefined
             }
             renderItem={({ item }) => {
               const locked = isLockedPath(item.path, lockedPaths);

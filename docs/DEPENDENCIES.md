@@ -2,7 +2,16 @@
 
 Expo SDK 57.0.24 is the stable npm release used for this foundation. `expo install` selected the matching React/React Native/native package versions; `expo install --check` passes. Package versions are locked by package-lock.json.
 
+**Upgraded to Expo SDK 58 on 2026-12-10** (expo 58.1.2, React Native 0.88.2, React 19.3.0), with `expo install --fix`; `expo install --check` and `expo-doctor` pass. What the upgrade changed in the app:
+
+- expo-file-system: `File.write()` and `FileHandle.readBytes()` are now asynchronous and are awaited (ocr.tsx, receipts.tsx, storage.ts, workspace.ts).
+- React Native 0.88 removed `StatusBar.setTranslucent` and `StatusBar.setBackgroundColor`; the Expo Go status-bar workaround in app/_layout.tsx is gone.
+- expo-router: a custom tab bar receives `navigateToTab(routeKey)` instead of `navigation`.
+- `expo-modules-core` is no longer importable from the app; `requireNativeView`, `requireOptionalNativeModule` and `EventSubscription` come from `expo`.
+- `npm install` needed `--legacy-peer-deps` once, to drop the `@expo/ui` 57 copy that expo-router 57 had pulled in; expo-router 58 makes it an optional peer and the app does not use it. A plain `npm install` resolves cleanly afterwards.
+
 Sources reviewed:
+- https://expo.dev/changelog/sdk-58
 - https://expo.dev/changelog/sdk-57
 - https://docs.expo.dev/versions/latest/sdk/filesystem/
 - https://docs.expo.dev/versions/latest/sdk/imagepicker/
@@ -12,7 +21,7 @@ Expo packages are maintained in the Expo project and support Android. React Nati
 
 `npm audit --omit=dev` currently reports 15 moderate findings, no high or critical findings. The dependency paths include decode-uri-component through query-string/Expo Router, and uuid through xcode/Expo build tooling. npm proposes incompatible SDK downgrades as fixes; those were not applied. Resolve and re-evaluate before release. Do not use `npm audit fix --force` without checking SDK compatibility.
 
-SDK 54 Expo Go is incompatible with this SDK 57 project. Foundation modules are available in matching Expo Go; a development build is the intended production development environment. Future native scanner/OCR/PDF engines need separate Android support, maintenance and licensing reviews before installation.
+Expo Go only opens the SDK it was built for: this project needs Expo Go 58. Foundation modules are available in matching Expo Go; a development build is the intended production development environment. Future native scanner/OCR/PDF engines need separate Android support, maintenance and licensing reviews before installation.
 
 
 ## Advanced workflow update

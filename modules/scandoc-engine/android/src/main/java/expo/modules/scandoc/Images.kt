@@ -64,7 +64,9 @@ class Images(private val context: Context, private val job: File) {
   }
   /**
    * Enhancement presets, named the way people pick them:
-   *  auto   – a little more contrast, the previous "enhance";
+   *  auto   – evens out shadows and lighting that falls off across the page,
+   *           so the paper is one white instead of grey in a corner, then a
+   *           little contrast; colours are left as they are;
    *  light  – lifts a dark or shadowed photo;
    *  gray   – neutral greyscale with mild contrast;
    *  color  – "magic colour": local contrast (CLAHE on L in Lab) so text
@@ -81,7 +83,45 @@ class Images(private val context: Context, private val job: File) {
       return out
     }
     return when (filter) {
-      "auto" -> withMatrix(floatArrayOf(1.18f,0f,0f,0f,-12f, 0f,1.18f,0f,0f,-12f, 0f,0f,1.18f,0f,-12f, 0f,0f,0f,1f,0f))
+      "auto" -> {
+        check(org.opencv.android.OpenCVLoader.initLocal())
+        val rgba = org.opencv.core.Mat(); val lab = org.opencv.core.Mat()
+        val small = org.opencv.core.Mat(); val paper = org.opencv.core.Mat()
+        val channels = ArrayList<org.opencv.core.Mat>()
+        var kernel: org.opencv.core.Mat? = null
+        try {
+          org.opencv.android.Utils.bitmapToMat(input, rgba)
+          org.opencv.imgproc.Imgproc.cvtColor(rgba, lab, org.opencv.imgproc.Imgproc.COLOR_RGBA2RGB)
+          org.opencv.imgproc.Imgproc.cvtColor(lab, lab, org.opencv.imgproc.Imgproc.COLOR_RGB2Lab)
+          org.opencv.core.Core.split(lab, channels)
+          val light = channels[0]
+          // How bright the paper is at each point: on a small copy, closing
+          // removes the ink and the blur leaves only the lighting.
+          val scale = minOf(1.0, 320.0 / maxOf(light.cols(), light.rows()))
+          org.opencv.imgproc.Imgproc.resize(light, small, org.opencv.core.Size(), scale, scale, org.opencv.imgproc.Imgproc.INTER_AREA)
+          val k = (maxOf(small.cols(), small.rows()) / 14).coerceAtLeast(5) or 1
+          kernel = org.opencv.imgproc.Imgproc.getStructuringElement(org.opencv.imgproc.Imgproc.MORPH_ELLIPSE, org.opencv.core.Size(k.toDouble(), k.toDouble()))
+          org.opencv.imgproc.Imgproc.morphologyEx(small, small, org.opencv.imgproc.Imgproc.MORPH_CLOSE, kernel)
+          org.opencv.imgproc.Imgproc.GaussianBlur(small, small, org.opencv.core.Size(0.0, 0.0), k / 2.0)
+          // Areas much darker than the brightest paper are pictures or a dark
+          // background, not shadow, so the correction stops short of them.
+          val peak = org.opencv.core.Core.minMaxLoc(small).maxVal
+          org.opencv.core.Core.max(small, org.opencv.core.Scalar(maxOf(peak * 0.6, 48.0)), small)
+          org.opencv.imgproc.Imgproc.resize(small, paper, light.size(), 0.0, 0.0, org.opencv.imgproc.Imgproc.INTER_LINEAR)
+          // Lightness relative to the paper, with the paper brought near white.
+          org.opencv.core.Core.divide(light, paper, light, minOf(242.0, peak * 2))
+          light.convertTo(light, -1, 1.15, -22.0)
+          org.opencv.core.Core.merge(channels, lab)
+          org.opencv.imgproc.Imgproc.cvtColor(lab, lab, org.opencv.imgproc.Imgproc.COLOR_Lab2RGB)
+          org.opencv.imgproc.Imgproc.cvtColor(lab, rgba, org.opencv.imgproc.Imgproc.COLOR_RGB2RGBA)
+          val out = Bitmap.createBitmap(input.width, input.height, Bitmap.Config.ARGB_8888)
+          org.opencv.android.Utils.matToBitmap(rgba, out)
+          out
+        } finally {
+          channels.forEach { it.release() }; kernel?.release()
+          paper.release(); small.release(); lab.release(); rgba.release()
+        }
+      }
       "light" -> withMatrix(floatArrayOf(1.08f,0f,0f,0f,22f, 0f,1.08f,0f,0f,22f, 0f,0f,1.08f,0f,22f, 0f,0f,0f,1f,0f))
       "gray" -> {
         // Luma weights, then contrast 1.12 around mid grey.
@@ -177,10 +217,16 @@ class Images(private val context: Context, private val job: File) {
       return JSONObject().put("issues", issues).put("sharpness", variance).put("heuristic", true)
     } finally { b.recycle() }
   }
-  fun edit(args: JSONObject): JSONObject {
-    val source = load(args.getString("uri"), 2600)
-    var bitmap = source
+  private fun prepareEditBitmap(args: JSONObject, edge: Int): Bitmap {
+    var source = load(args.getString("uri"), edge)
     try {
+      val rotation = args.optInt("rotation", 0)
+      require(rotation in 0..270 && rotation % 90 == 0)
+      if (rotation != 0) {
+        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+        val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (rotated !== source) { source.recycle(); source = rotated }
+      }
       val points = args.optJSONArray("corners")
       if (points != null) {
         require(points.length() == 8)
@@ -189,27 +235,88 @@ class Images(private val context: Context, private val job: File) {
         val width = maxOf(length(0, 2), length(6, 4)).toInt().coerceAtLeast(32)
         val height = maxOf(length(0, 6), length(2, 4)).toInt().coerceAtLeast(32)
         val transform = Matrix(); require(transform.setPolyToPoly(src, 0, floatArrayOf(0f, 0f, width.toFloat(), 0f, width.toFloat(), height.toFloat(), 0f, height.toFloat()), 0, 4))
-        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        Canvas(bitmap).apply { drawColor(Color.WHITE); drawBitmap(source, transform, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)) }
-      } else bitmap = source.copy(Bitmap.Config.ARGB_8888, true)
-      // "enhance" is the older boolean form of filter=auto, kept for callers
-      // that have not moved to named presets.
+        val cropped = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+          Canvas(cropped).apply { drawColor(Color.WHITE); drawBitmap(source, transform, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)) }
+          return cropped
+        } catch (error: Throwable) {
+          cropped.recycle()
+          throw error
+        }
+      }
+      return requireNotNull(source.copy(Bitmap.Config.ARGB_8888, true))
+    } finally { source.recycle() }
+  }
+
+  private fun adjustedValue(args: JSONObject, key: String, fallback: Double, minimum: Double): Double =
+    args.optDouble(key, fallback).takeIf { it.isFinite() }?.coerceIn(minimum, 1.0) ?: fallback
+
+  private fun enhanceBitmap(input: Bitmap, filter: String, args: JSONObject): Bitmap {
+    val strength = adjustedValue(args, "strength", 1.0, 0.0)
+    val brightness = adjustedValue(args, "brightness", 0.0, -1.0)
+    val contrast = adjustedValue(args, "contrast", 0.0, -1.0)
+    var bitmap = if (strength > 0) applyFilter(input, filter) else input
+    try {
+      if (bitmap !== input && strength < 1) {
+        val full = bitmap
+        bitmap = requireNotNull(input.copy(Bitmap.Config.ARGB_8888, true))
+        try {
+          Canvas(bitmap).drawBitmap(full, 0f, 0f, Paint().apply { alpha = (strength * 255).roundToInt() })
+        } finally { full.recycle() }
+      }
+      if (brightness == 0.0 && contrast == 0.0) return bitmap
+      val gain = (1 + contrast * 0.5).toFloat()
+      val offset = (128 * (1 - gain) + brightness * 72).toFloat()
+      val matrix = ColorMatrix(floatArrayOf(gain,0f,0f,0f,offset, 0f,gain,0f,0f,offset, 0f,0f,gain,0f,offset, 0f,0f,0f,1f,0f))
+      val output = Bitmap.createBitmap(input.width, input.height, Bitmap.Config.ARGB_8888)
+      try {
+        Canvas(output).drawBitmap(bitmap, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) })
+      } catch (error: Throwable) {
+        output.recycle()
+        throw error
+      }
+      if (bitmap !== input) bitmap.recycle()
+      return output
+    } catch (error: Throwable) {
+      if (bitmap !== input && !bitmap.isRecycled) bitmap.recycle()
+      throw error
+    }
+  }
+
+  fun editPreviews(args: JSONObject, checkpoint: () -> Unit): JSONObject {
+    val filters = args.getJSONArray("filters")
+    require(filters.length() in 1..6)
+    val base = prepareEditBitmap(args, args.optInt("maxEdge", 180).coerceIn(72, 480))
+    try {
+      val previews = JSONArray()
+      for (index in 0 until filters.length()) {
+        checkpoint()
+        val filtered = enhanceBitmap(base, filters.getString(index), args)
+        try { previews.put(save(filtered)) } finally { if (filtered !== base) filtered.recycle() }
+      }
+      return JSONObject().put("uris", previews)
+    } finally { base.recycle() }
+  }
+
+  fun edit(args: JSONObject): JSONObject {
+    val base = prepareEditBitmap(args, args.optInt("maxEdge", 2600).coerceIn(72, 2600))
+    try {
+      // Keep the older boolean enhancement option for existing callers.
       val filter = args.optString("filter", if (args.optBoolean("enhance", false)) "auto" else "none")
-      if (filter != "none") {
-        val filtered = applyFilter(bitmap, filter)
-        if (filtered !== bitmap) { bitmap.recycle(); bitmap = filtered }
-      }
-      val regions = args.optJSONArray("redactions") ?: JSONArray()
-      val canvas = Canvas(bitmap); val paint = Paint().apply { color = Color.BLACK; isAntiAlias = false }
-      for (i in 0 until regions.length()) {
-        val r = regions.getJSONArray(i); require(r.length() == 4)
-        val x = r.getDouble(0); val y = r.getDouble(1); val w = r.getDouble(2); val h = r.getDouble(3)
-        require(listOf(x,y,w,h).all { it.isFinite() } && x >= 0 && y >= 0 && w > 0 && h > 0 && x+w <= 1.001 && y+h <= 1.001)
-        // Expand two pixels to avoid interpolation leaving readable boundary pixels.
-        canvas.drawRect((x*bitmap.width-2).toFloat(), (y*bitmap.height-2).toFloat(), ((x+w)*bitmap.width+2).toFloat(), ((y+h)*bitmap.height+2).toFloat(), paint)
-      }
-      return JSONObject().put("uri", save(bitmap)).put("width", bitmap.width).put("height", bitmap.height)
-    } finally { if (bitmap !== source) bitmap.recycle(); source.recycle() }
+      val bitmap = enhanceBitmap(base, filter, args)
+      try {
+        val regions = args.optJSONArray("redactions") ?: JSONArray()
+        val canvas = Canvas(bitmap); val paint = Paint().apply { color = Color.BLACK; isAntiAlias = false }
+        for (i in 0 until regions.length()) {
+          val r = regions.getJSONArray(i); require(r.length() == 4)
+          val x = r.getDouble(0); val y = r.getDouble(1); val w = r.getDouble(2); val h = r.getDouble(3)
+          require(listOf(x,y,w,h).all { it.isFinite() } && x >= 0 && y >= 0 && w > 0 && h > 0 && x+w <= 1.001 && y+h <= 1.001)
+          // Expand two pixels to cover readable boundary pixels.
+          canvas.drawRect((x*bitmap.width-2).toFloat(), (y*bitmap.height-2).toFloat(), ((x+w)*bitmap.width+2).toFloat(), ((y+h)*bitmap.height+2).toFloat(), paint)
+        }
+        return JSONObject().put("uri", save(bitmap)).put("width", bitmap.width).put("height", bitmap.height)
+      } finally { if (bitmap !== base) bitmap.recycle() }
+    } finally { base.recycle() }
   }
   fun book(args: JSONObject): JSONObject {
     val b = load(args.getString("uri"), 2600)

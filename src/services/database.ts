@@ -52,6 +52,21 @@ export const migrations = [
       INSERT OR IGNORE INTO folders (path, locked, createdAt)
         SELECT DISTINCT folder, 0, strftime('%s','now') * 1000 FROM document_folders WHERE folder <> '';`,
   },
+  {
+    version: 4,
+    statements: `
+      ALTER TABLE drafts ADD COLUMN exportedDocumentId TEXT;
+      ALTER TABLE draft_pages ADD COLUMN source TEXT;
+      ALTER TABLE draft_pages ADD COLUMN suggestedCorners TEXT;
+      ALTER TABLE draft_pages ADD COLUMN needsCropReview INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE draft_page_edits (
+        pageId TEXT PRIMARY KEY, basePath TEXT NOT NULL, recipe TEXT NOT NULL
+      );`,
+  },
+  {
+    version: 5,
+    statements: `ALTER TABLE draft_pages ADD COLUMN qualityNote TEXT;`,
+  },
 ];
 
 let opening: Promise<SQLite.SQLiteDatabase> | undefined;

@@ -1,231 +1,95 @@
-import LiveScanner from "../src/features/scanner/LiveScanner";
-import { hasLiveDetection } from "../src/services/engine";
-import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef, useState } from "react";
-import { Alert, AppState, Linking, Pressable, View } from "react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
-import { File } from "expo-file-system";
-import * as Haptics from "expo-haptics";
-import { router, useLocalSearchParams } from "expo-router";
-import { SafeAreaView } from "react-native-safe-area-context";
-import {
-  Button,
-  EmptyState,
-  Icon,
-  Label,
-  Loading,
-  Screen,
-} from "../src/components/ui";
-import { addPage, createDraft, getDraft } from "../src/services/workspace";
+import { useCallback, useEffect, useState } from "react";
+import { Alert, AppState, Linking, View } from "react-native";
+import { useCameraPermissions } from "expo-camera";
+import { router } from "expo-router";
+import { Button, EmptyState, Header, Label, Screen } from "../src/components/ui";
 import { beginSystemFlow } from "../src/features/ads/systemFlow";
+import LiveScanner from "../src/features/scanner/LiveScanner";
+import { useScanSession } from "../src/features/scanner/useScanSession";
+import { useLocalSearchParams } from "expo-router";
+
 export default function Scanner() {
-  // appendTo: the pages captured here are added to that document when the
-  // draft is finished, instead of becoming a new file.
-  const { draftId, appendTo } = useLocalSearchParams<{
+  const { draftId, appendTo, retakePageId } = useLocalSearchParams<{
     draftId?: string;
     appendTo?: string;
+    retakePageId?: string;
   }>();
-  const currentDraft = useRef(draftId);
-  const [permission, requestPermission, checkPermission] =
-    useCameraPermissions();
-  // Live edge detection runs in the app's own native camera view. If that view
-  // cannot start on a device (camera provider, OpenCV, or an OEM quirk), the
-  // standard camera below takes over rather than leaving a dead end.
-  const [liveUnavailable, setLiveUnavailable] = useState(false);
-  const camera = useRef<CameraView>(null);
-  const [ready, setReady] = useState(false);
+  const session = useScanSession({ draftId, appendTo, retakePageId });
+  const [permission, requestPermission, checkPermission] = useCameraPermissions();
   const [failed, setFailed] = useState(false);
-  const [torch, setTorch] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const lock = useRef(false);
-  const [active, setActive] = useState(AppState.currentState === "active");
+  const onUnavailable = useCallback(() => setFailed(true), []);
+  const close = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace("/");
+  }, []);
+
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
-      setReady(false);
-      setActive(state === "active");
-      // Coming back from the system Settings page after granting access: the
-      // hook does not poll, so the status is read again here.
       if (state === "active") void checkPermission().catch(() => {});
     });
     return () => subscription.remove();
   }, [checkPermission]);
-  async function capture() {
-    if (!ready || lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    let temporary: string | undefined;
-    try {
-      const image = await camera.current?.takePictureAsync({ quality: 0.95 });
-      if (!image) return;
-      temporary = image.uri;
-      if (!currentDraft.current || !(await getDraft(currentDraft.current)))
-        currentDraft.current = (await createDraft("document", appendTo ?? null)).id;
-      const pageId = await addPage(currentDraft.current, image.uri);
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
-        () => {},
-      );
-      router.replace({
-        pathname: "/page-editor",
-        params: { draftId: currentDraft.current, pageId },
-      });
-    } catch {
-      Alert.alert(
-        "Could not save capture",
-        "Check available storage and try again. Previously captured pages remain in your workspace.",
-      );
-    } finally {
-      if (temporary) {
-        try {
-          new File(temporary).delete();
-        } catch {}
-      }
-      lock.current = false;
-      setBusy(false);
+
+  if (permission?.granted && !failed) {
+    return <LiveScanner session={session} onUnavailable={onUnavailable} onClose={close} />;
+  }
+
+  function enableCamera() {
+    if (failed) {
+      setFailed(false);
+    } else if (permission?.canAskAgain) {
+      void requestPermission().catch(() => Alert.alert("Could not request camera access", "Try again or import photos."));
+    } else {
+      beginSystemFlow();
+      void Linking.openSettings().catch(() => Alert.alert("Could not open Settings", "Open your device settings to allow camera access."));
     }
   }
-  if (!permission)
-    return (
-      <Screen>
-        <Loading text="Checking camera access…" />
-      </Screen>
-    );
-  if (!permission.granted || failed)
-    return (
-      <Screen>
-        <EmptyState
-          title={failed ? "Camera unavailable" : "A camera for your paperwork"}
-          description={
-            failed
-              ? "You can still add gallery images in the scan workspace."
-              : "Allow camera access to capture documents locally."
-          }
-          action={
-            <View style={{ gap: 12 }}>
-              <Button
-                title={
-                  failed
-                    ? "Go back"
-                    : permission.canAskAgain
-                      ? "Allow camera"
-                      : "Open Settings"
-                }
-                onPress={() =>
-                  failed
-                    ? router.back()
-                    : permission.canAskAgain
-                      ? void requestPermission()
-                      : (beginSystemFlow(), void Linking.openSettings())
-                }
-              />
-              {!failed && (
-                <Button
-                  secondary
-                  title="Not now"
-                  onPress={() => router.back()}
-                />
-              )}
-            </View>
-          }
-        />
-      </Screen>
-    );
-  if (hasLiveDetection && !liveUnavailable)
-    return (
-      <LiveScanner
-        draftId={draftId}
-        appendTo={appendTo}
-        onUnavailable={() => setLiveUnavailable(true)}
-      />
-    );
+
   return (
-    <View style={{ flex: 1, backgroundColor: "#07111F" }}>
-      <StatusBar style="light" />
-      {active && (
-        <CameraView
-          ref={camera}
-          facing="back"
-          enableTorch={torch}
-          onCameraReady={() => setReady(true)}
-          onMountError={() => setFailed(true)}
-          style={{ flex: 1 }}
-        />
-      )}
-      <SafeAreaView
-        style={{
-          position: "absolute",
-          width: "100%",
-          height: "100%",
-          justifyContent: "space-between",
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: 16,
-            backgroundColor: "#07111FCC",
-          }}
-        >
-          <Pressable
-            accessibilityLabel="Close scanner"
-            accessibilityRole="button"
-            disabled={busy}
-            onPress={() => router.back()}
-            style={{ padding: 12 }}
-          >
-            <Icon name="close" color="white" />
-          </Pressable>
-          <Label style={{ color: "white", fontWeight: "600" }}>
-            Document capture
-          </Label>
-          <Pressable
-            accessibilityLabel={torch ? "Turn flash off" : "Turn flash on"}
-            accessibilityRole="button"
-            onPress={() => setTorch(!torch)}
-            style={{ padding: 12 }}
-          >
-            <Icon name={torch ? "flash" : "flash-off-outline"} color="white" />
-          </Pressable>
-        </View>
-        <View
-          style={{
-            padding: 22,
-            backgroundColor: "#07111FEE",
-            gap: 16,
-            alignItems: "center",
-          }}
-        >
-          <Label
-            style={{ color: "#CED8E6", fontSize: 13, textAlign: "center" }}
-          >
-            {busy
-              ? "Saving page to your draft…"
-              : liveUnavailable
-                ? "Manual capture. Edges are detected after you take the photo."
-                : "Manual capture. Live detection requires the ScanDoc Android build."}
-          </Label>
-          <Pressable
-            accessibilityLabel="Capture document"
-            accessibilityRole="button"
-            disabled={!ready || busy}
-            onPress={capture}
-            style={{
-              width: 76,
-              height: 76,
-              borderRadius: 38,
-              borderWidth: 4,
-              borderColor: "#17D7FF",
-              padding: 5,
-              opacity: busy ? 0.5 : 1,
-            }}
-          >
-            <View
-              style={{ flex: 1, borderRadius: 40, backgroundColor: "white" }}
+    <Screen>
+      <Header title={session.isRetaking ? "Retake page" : "Scan document"} />
+      <EmptyState
+        title={failed ? "Camera unavailable" : permission ? "Camera access" : "Checking camera access…"}
+        description={failed
+          ? "Retry the camera or add photos from your device."
+          : "Allow camera access to scan paper documents. You can also work with photos already on this device."}
+        action={
+          <View style={{ gap: 12 }}>
+            {(failed || permission) && (
+              <Button
+                title={failed ? "Retry camera" : permission?.canAskAgain ? "Allow camera" : "Open Settings"}
+                icon={failed ? "refresh-outline" : "camera-outline"}
+                disabled={session.busy}
+                onPress={enableCamera}
+              />
+            )}
+            <Button
+              title="Import photos"
+              icon="images-outline"
+              secondary
+              disabled={session.busy}
+              onPress={() => void session.gallery(true)}
             />
-          </Pressable>
-        </View>
-      </SafeAreaView>
-    </View>
+            {session.canRetryPhotos && (
+              <Button title="Retry photos" secondary disabled={session.busy} onPress={() => void session.retryPhotos(true)} />
+            )}
+            {session.pages.length > 0 && (
+              <Button
+                title={`Review pages (${session.pages.length})`}
+                secondary
+                disabled={session.busy}
+                onPress={session.review}
+              />
+            )}
+            <Button title="Close" secondary disabled={session.busy} onPress={close} />
+            {(session.busy || session.confirmation) && (
+              <Label accessibilityLiveRegion="polite" style={{ textAlign: "center" }}>
+                {session.busy ? session.operation : session.confirmation}
+              </Label>
+            )}
+          </View>
+        }
+      />
+    </Screen>
   );
 }

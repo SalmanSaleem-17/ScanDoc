@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ComponentRef, type Ref } from "react";
 import {
+  AccessibilityInfo,
   Alert,
   BackHandler,
   FlatList,
@@ -11,6 +12,8 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { StatusBar } from "expo-status-bar";
 import { useLocalSearchParams, router } from "expo-router";
 import {
@@ -21,8 +24,10 @@ import {
   Icon,
   IconAction,
   IconButton,
+  type IconName,
   Label,
   Loading,
+  OptionSheet,
   Screen,
 } from "../../src/components/ui";
 import { useDocuments } from "../../src/features/documents/provider";
@@ -37,7 +42,7 @@ import { FOLDER_HINT, exportDirectory, saveDestination, saveDocument } from "../
 import { hasEngine } from "../../src/services/engine";
 import { useTheme } from "../../src/theme/provider";
 import { formatBytes } from "../../src/utils/files.mjs";
-import { daysUntilPurge } from "../../src/services/library.mjs";
+import { daysUntilPurge, describeDirectory } from "../../src/services/library.mjs";
 import type { LocalDocument } from "../../src/types/document";
 import { FolderPicker } from "../../src/features/documents/FolderPicker";
 import { PinGate } from "../../src/features/documents/PinGate";
@@ -88,9 +93,11 @@ function DocumentView({ document }: { document: LocalDocument }) {
       ? Math.max(1, document.pageCount ?? 1)
       : 1;
   const [viewing, setViewing] = useState<number | null>(null);
+  const gridButtons = useRef(new Map<number, ComponentRef<typeof Pressable>>());
   const { folderOf } = useDocuments();
   const folder = folderOf[document.id] ?? null;
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [sheet, setSheet] = useState<"source" | "actions" | null>(null);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -111,14 +118,49 @@ function DocumentView({ document }: { document: LocalDocument }) {
   }
   const details = [
     document.kind.toUpperCase(),
-    `${pages} ${pages === 1 ? "page" : "pages"}`,
+    document.pageCount ? `${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}` : undefined,
     formatBytes(document.size),
     new Date(document.updatedAt).toLocaleDateString(undefined, {
       year: "numeric",
       month: "short",
       day: "numeric",
     }),
-  ].join(" · ");
+  ].filter(Boolean).join(" · ");
+  const destination = saveDestination(document);
+
+  function moveToTrash() {
+    Alert.alert("Move to Trash?", "You can restore it from the Trash filter in Documents.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Move to Trash",
+        style: "destructive",
+        onPress: () => perform(async () => {
+          await trashDocument(document.id);
+          router.back();
+        }),
+      },
+    ]);
+  }
+
+  async function exportCopy() {
+    if (destination === "folder" && !(await exportDirectory())) {
+      const proceed = await new Promise<boolean>((resolve) =>
+        Alert.alert("Choose a folder", FOLDER_HINT, [
+          { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+          { text: "Choose folder", onPress: () => resolve(true) },
+        ], { cancelable: true, onDismiss: () => resolve(false) }),
+      );
+      if (!proceed) return;
+    }
+    await perform(async () => {
+      const outcome = await saveDocument(document);
+      if (outcome.status !== "saved") return;
+      const directory = destination === "folder" ? await exportDirectory() : null;
+      const location = destination === "gallery" ? "your photo gallery" : directory && describeDirectory(directory) || "your chosen folder";
+      Alert.alert("Copy saved", `“${outcome.name}” is in ${location}.`);
+    });
+  }
+
   const days = document.trashedAt ? daysUntilPurge(document.trashedAt) : 0;
   const header = (
     <View>
@@ -126,11 +168,10 @@ function DocumentView({ document }: { document: LocalDocument }) {
         title={document.name}
         subtitle={details}
         action={
-          <IconButton
-            name="close-outline"
-            label="Close document"
-            onPress={() => router.back()}
-          />
+          <View style={{ flexDirection: "row", gap: 4 }}>
+            {!document.trashedAt && <IconButton name="ellipsis-vertical" label="More document actions" disabled={busy} onPress={() => setSheet("actions")} />}
+            <IconButton name="close-outline" label="Close document" onPress={() => router.back()} />
+          </View>
         }
       />
       {!document.trashedAt && (
@@ -144,7 +185,7 @@ function DocumentView({ document }: { document: LocalDocument }) {
             gap: 8,
             alignSelf: "flex-start",
             paddingHorizontal: 12,
-            minHeight: 36,
+            minHeight: 48,
             borderRadius: 18,
             borderWidth: 1,
             borderColor: folder ? colors.blue : colors.border,
@@ -154,7 +195,7 @@ function DocumentView({ document }: { document: LocalDocument }) {
           })}
         >
           <Icon name={folder ? "folder" : "folder-outline"} size={16} color={folder ? colors.blue : colors.secondary} />
-          <Label style={{ fontSize: 13, color: folder ? colors.blue : colors.secondary }}>
+          <Label style={{ flexShrink: 1, fontSize: 13, color: folder ? colors.blueText : colors.secondary }}>
             {folder ? folder.split("/").join(" › ") : "Add to folder"}
           </Label>
           <Icon name="chevron-down" size={14} color={colors.secondary} />
@@ -242,7 +283,7 @@ function DocumentView({ document }: { document: LocalDocument }) {
   // whole display including the status bar area.
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-    <Screen scroll={false}>
+    <Screen scroll={false} hideFromAccessibility={viewing !== null}>
       <FlatList
         data={Array.from({ length: pages }, (_, index) => index)}
         keyExtractor={(index) => String(index)}
@@ -253,6 +294,10 @@ function DocumentView({ document }: { document: LocalDocument }) {
         windowSize={5}
         renderItem={({ item }) => (
           <Pressable
+            ref={(node) => {
+              if (node) gridButtons.current.set(item, node);
+              else gridButtons.current.delete(item);
+            }}
             accessibilityRole="button"
             accessibilityLabel={`Open page ${item + 1}`}
             onPress={() => setViewing(item)}
@@ -272,88 +317,35 @@ function DocumentView({ document }: { document: LocalDocument }) {
         )}
       />
       {!document.trashedAt && (
-        <View style={{ flexDirection: "row", gap: 8, paddingTop: 8 }}>
+        <View style={{ gap: 8, paddingTop: 8 }}>
           {document.kind === "pdf" && hasEngine && (
-            <IconAction
-              name="add-outline"
-              title="Add"
+            <Button
+              icon="add-outline"
+              title="Add pages"
               disabled={busy}
-              onPress={() =>
-                router.push({
-                  pathname: "/scanner",
-                  params: { appendTo: document.id },
-                })
-              }
+              onPress={() => setSheet("source")}
             />
           )}
-          <IconAction
-            name="share-outline"
-            title="Share"
-            disabled={busy}
-            onPress={() => perform(() => shareDocument(document))}
-          />
-          <IconAction
-            name={saveDestination(document) === "gallery" ? "images-outline" : "download-outline"}
-            title={saveDestination(document) === "gallery" ? "Gallery" : "Save"}
-            disabled={busy}
-            onPress={async () => {
-              if (saveDestination(document) === "folder" && !(await exportDirectory())) {
-                const proceed = await new Promise<boolean>((resolve) =>
-                  Alert.alert("Choose a folder", FOLDER_HINT, [
-                    { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-                    { text: "Choose folder", onPress: () => resolve(true) },
-                  ]),
-                );
-                if (!proceed) return;
-              }
-              void perform(async () => {
-                const outcome = await saveDocument(document);
-                if (outcome.status === "saved")
-                  Alert.alert(
-                    saveDestination(document) === "gallery" ? "Saved to gallery" : "Saved to device",
-                    saveDestination(document) === "gallery"
-                      ? `"${outcome.name}" is now in your photo gallery.`
-                      : `"${outcome.name}" is in your chosen folder. Change the folder in Settings → Storage.`,
-                  );
-              });
-            }}
-          />
-          <IconAction
-            name="pencil-outline"
-            title="Rename"
-            disabled={busy}
-            onPress={() => {
-              setName(document.name);
-              setEditing(true);
-            }}
-          />
-          <IconAction
-            name="trash-outline"
-            title="Trash"
-            destructive
-            disabled={busy}
-            onPress={() =>
-              Alert.alert(
-                "Move to Trash?",
-                "You can restore it from the Trash filter in Documents.",
-                [
-                  { text: "Cancel", style: "cancel" },
-                  {
-                    text: "Move to Trash",
-                    style: "destructive",
-                    onPress: () =>
-                      perform(async () => {
-                        await trashDocument(document.id);
-                        router.back();
-                      }),
-                  },
-                ],
-              )
-            }
-          />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <IconAction name="share-outline" title="Share" disabled={busy} onPress={() => void perform(() => shareDocument(document))} />
+            <IconAction name={destination === "gallery" ? "images-outline" : "download-outline"} title={destination === "gallery" ? "Save to gallery" : "Save to device"} disabled={busy} onPress={() => void exportCopy()} />
+          </View>
         </View>
       )}
     </Screen>
+      <OptionSheet
+        visible={sheet !== null}
+        title={sheet === "source" ? "Add pages" : "Document actions"}
+        onClose={() => setSheet(null)}
+        options={sheet === "source" ? [
+          { key: "scan", title: "Scan with camera", icon: "camera-outline", onPress: () => router.push({ pathname: "/scanner", params: { appendTo: document.id } }) },
+          { key: "photos", title: "Import photos", icon: "images-outline", onPress: () => router.push({ pathname: "/workspace", params: { action: "photos", appendTo: document.id } }) },
+        ] : [
+          { key: "rename", title: "Rename", icon: "pencil-outline", onPress: () => { setName(document.name); setEditing(true); } },
+          { key: "folder", title: "Move to folder", icon: "folder-outline", onPress: () => setPickingFolder(true) },
+          { key: "trash", title: "Move to Trash", icon: "trash-outline", destructive: true, onPress: moveToTrash },
+        ]}
+      />
       <FolderPicker
         visible={pickingFolder}
         current={folder}
@@ -368,7 +360,14 @@ function DocumentView({ document }: { document: LocalDocument }) {
           document={document}
           pages={pages}
           initial={viewing}
-          onClose={() => setViewing(null)}
+          onClose={() => {
+            const previous = viewing;
+            setViewing(null);
+            requestAnimationFrame(() => {
+              const button = gridButtons.current.get(previous);
+              if (button) AccessibilityInfo.sendAccessibilityEvent(button, "focus");
+            });
+          }}
         />
       )}
     </View>
@@ -455,18 +454,35 @@ function PageViewer({
   const [size, setSize] = useState({ width: window.width, height: window.height });
   const { width, height } = size;
   const [page, setPage] = useState(initial);
+  const [zoomed, setZoomed] = useState(false);
+  const list = useRef<FlatList<number>>(null);
+  const closeButton = useRef<ComponentRef<typeof Pressable>>(null);
+  const canZoom = document.kind === "image" || hasEngine;
+  function goToPage(next: number) {
+    setZoomed(false);
+    list.current?.scrollToIndex({ index: next, animated: false });
+    setPage(next);
+  }
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      if (closeButton.current) AccessibilityInfo.sendAccessibilityEvent(closeButton.current, "focus");
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   useEffect(() => {
     const subscription = BackHandler.addEventListener(
       "hardwareBackPress",
       () => {
-        onClose();
+        if (zoomed) setZoomed(false);
+        else onClose();
         return true;
       },
     );
     return () => subscription.remove();
-  }, [onClose]);
+  }, [onClose, zoomed]);
   return (
     <View
+      accessibilityViewIsModal
       style={[StyleSheet.absoluteFill, { backgroundColor: "#000000" }]}
       onLayout={(event) => {
         const { width: w, height: h } = event.nativeEvent.layout;
@@ -477,12 +493,16 @@ function PageViewer({
       <StatusBar style="light" />
       <FlatList
         key={width}
+        ref={list}
         horizontal
         pagingEnabled
+        scrollEnabled={!zoomed}
+        importantForAccessibility={zoomed ? "no-hide-descendants" : "auto"}
+        accessibilityElementsHidden={zoomed}
         showsHorizontalScrollIndicator={false}
         data={Array.from({ length: pages }, (_, index) => index)}
         keyExtractor={(index) => String(index)}
-        initialScrollIndex={initial}
+        initialScrollIndex={page}
         getItemLayout={(_, index) => ({
           length: width,
           offset: width * index,
@@ -504,6 +524,7 @@ function PageViewer({
           />
         )}
       />
+      {zoomed && <ZoomedPage key={`${page}:${width}:${height}`} document={document} page={page} width={width} height={height} />}
       <SafeAreaView
         pointerEvents="box-none"
         style={[StyleSheet.absoluteFill, { justifyContent: "space-between" }]}
@@ -517,32 +538,63 @@ function PageViewer({
             backgroundColor: "#00000088",
           }}
         >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close page view"
-            onPress={onClose}
-            style={{ minWidth: 56, minHeight: 52, alignItems: "center", justifyContent: "center" }}
-          >
-            <Icon name="close" color="white" />
-          </Pressable>
-          <Label style={{ color: "white", fontWeight: "600" }} numberOfLines={1}>
+          <ViewerButton name="close" label="Close page view" buttonRef={closeButton} onPress={onClose} />
+          <Label style={{ flex: 1, textAlign: "center", color: "white", fontWeight: "600" }} numberOfLines={1}>
             {document.name}
           </Label>
-          <View style={{ minWidth: 56 }} />
+          {canZoom ? (
+            <ViewerButton name={zoomed ? "contract-outline" : "expand-outline"} label={zoomed ? "Fit page" : "Zoom to 200 percent"} onPress={() => setZoomed((value) => !value)} />
+          ) : <View style={{ width: 52 }} />}
         </View>
-        <Label
-          accessibilityLiveRegion="polite"
-          style={{
-            color: "white",
-            textAlign: "center",
-            fontSize: 13,
-            paddingVertical: 12,
-            backgroundColor: "#00000088",
-          }}
-        >
-          {`${page + 1} / ${pages}`}
-        </Label>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", backgroundColor: "#000000AA", paddingHorizontal: 8 }}>
+          {pages > 1 && <ViewerButton name="chevron-back" label="Previous page" disabled={page <= 0} onPress={() => goToPage(page - 1)} />}
+          <Label accessibilityLiveRegion="polite" style={{ flex: 1, paddingVertical: 12, color: "white", textAlign: "center" }}>
+            {pages > 1 ? `${page + 1} / ${pages}` : zoomed ? "200%" : "Fit page"}
+          </Label>
+          {pages > 1 && <ViewerButton name="chevron-forward" label="Next page" disabled={page >= pages - 1} onPress={() => goToPage(page + 1)} />}
+        </View>
       </SafeAreaView>
     </View>
+  );
+}
+
+function ViewerButton({ name, label, disabled, onPress, buttonRef }: { name: IconName; label: string; disabled?: boolean; onPress: () => void; buttonRef?: Ref<ComponentRef<typeof Pressable>> }) {
+  return (
+    <Pressable
+      ref={buttonRef}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({ width: 52, minHeight: 52, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.4 : pressed ? 0.7 : 1 })}
+    >
+      <Icon name={name} color="white" />
+    </Pressable>
+  );
+}
+
+function ZoomedPage({ document, page, width, height }: { document: LocalDocument; page: number; width: number; height: number }) {
+  const position = useSharedValue({ x: 0, y: 0 });
+  const start = useSharedValue({ x: 0, y: 0 });
+  const pan = Gesture.Pan()
+    .onStart(() => { start.value = position.value; })
+    .onUpdate((event) => {
+      position.value = {
+        x: Math.max(-width / 2, Math.min(width / 2, start.value.x + event.translationX)),
+        y: Math.max(-height / 2, Math.min(height / 2, start.value.y + event.translationY)),
+      };
+    });
+  const transform = useAnimatedStyle(() => ({
+    transform: [{ translateX: position.value.x }, { translateY: position.value.y }, { scale: 2 }],
+  }));
+  return (
+    <GestureDetector gesture={pan}>
+      <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: "black" }]}>
+        <Animated.View style={transform}>
+          <PageImage document={document} index={page} width={width} height={height} size="page" dark />
+        </Animated.View>
+      </Animated.View>
+    </GestureDetector>
   );
 }

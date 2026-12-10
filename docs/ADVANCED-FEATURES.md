@@ -1,6 +1,6 @@
 # Advanced workflows
 
-All processing is local. The custom Android engine is an Expo local module under `modules/scandoc-engine`; it does not exist inside Expo Go. Keep SDK 57, then build the app with `npm run android`. Native integration uses Tesseract4Android 4.9.0 (Apache-2.0), Android Bitmap/Matrix/Canvas/PdfRenderer, and an image-only streaming PDF writer. There is no document upload or OCR telemetry SDK.
+All processing is local. The custom Android engine is an Expo local module under `modules/scandoc-engine`; it does not exist inside Expo Go. Keep the SDK the project is on (58), then build the app with `npm run android`. Native integration uses Tesseract4Android 4.9.0 (Apache-2.0), Android Bitmap/Matrix/Canvas/PdfRenderer, and an image-only streaming PDF writer. There is no document upload or OCR telemetry SDK.
 
 ## Workflows and boundaries
 

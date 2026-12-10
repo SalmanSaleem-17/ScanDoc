@@ -1,7 +1,8 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, View } from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { Button, IconButton, Label, RowCard, Section, type IconName } from "../src/components/ui";
+import { PhotoImportStatus } from "../src/components/PhotoImportStatus";
 import type { Tone } from "../src/theme/provider";
 import {
   WorkspaceScreen,
@@ -20,7 +21,97 @@ import {
 import { withDocumentPages } from "../src/features/workflows/processing";
 import type { LocalDocument } from "../src/types/document";
 import { hasEngine, engineRequirement } from "../src/services/engine";
+import { importPhotos, type PhotoImportResult } from "../src/features/scanner/pagePreparation";
+
 export default function Workspace() {
+  const { action, appendTo, mode } = useLocalSearchParams<{
+    action?: "photos"; appendTo?: string; mode?: "edit";
+  }>();
+  return action === "photos" ? <PhotoEntry appendTo={appendTo} edit={mode === "edit"} /> : <WorkspaceList />;
+}
+
+function PhotoEntry({ appendTo, edit }: { appendTo?: string; edit: boolean }) {
+  const started = useRef(false);
+  const emptyDraft = useRef<string | undefined>(undefined);
+  const [result, setResult] = useState<PhotoImportResult>();
+  const task = useTask();
+
+  useEffect(() => () => {
+    if (emptyDraft.current) void discardDraft(emptyDraft.current).catch(() => {});
+  }, []);
+
+  function review(imported: PhotoImportResult) {
+    if (!imported.draftId || !imported.pages.length) return;
+    emptyDraft.current = undefined;
+    if (edit) {
+      router.replace({
+        pathname: "/page-editor",
+        params: { draftId: imported.draftId, pageId: imported.pages[0].pageId, stage: "crop" },
+      });
+    } else {
+      router.replace({ pathname: "/draft/[id]", params: { id: imported.draftId } });
+    }
+  }
+
+  // `only` retries a single failed photo and leaves the others on the list.
+  function pick(retry = false, only?: number) {
+    void task.run(async (signal, onProgress) => {
+      let createdDraft: string | undefined;
+      const next = retry && result?.retry
+        ? await result.retry({ signal, onProgress, only })
+        : await importPhotos(async () => {
+            if (result?.draftId) return result.draftId;
+            const draft = await createDraft("document", appendTo ?? null);
+            createdDraft = draft.id;
+            return draft.id;
+          }, { single: edit, signal, onProgress });
+      if (next.canceled && !next.draftId && result) return;
+      const current = result ? { ...next, pages: [...result.pages, ...next.pages] } : next;
+      if (!current.pages.length && (createdDraft || current.draftId))
+        emptyDraft.current = createdDraft ?? current.draftId;
+      if (current.pages.length) emptyDraft.current = undefined;
+      if (signal.aborted) return;
+      if (current.pages.length && !current.failures.length) {
+        review(current);
+      } else if (current.failures.length) {
+        setResult(current);
+      } else if (current.canceled && !result) {
+        router.back();
+      }
+    });
+  }
+
+  useEffect(() => {
+    if (!started.current) {
+      started.current = true;
+      pick();
+    }
+  });
+
+  return (
+    <WorkspaceScreen title={edit ? "Edit a photo" : appendTo ? "Import pages" : "Import photos"}>
+      <TaskStatus task={task} />
+      {result && (
+        <PhotoImportStatus
+          result={result}
+          busy={task.busy}
+          onRetry={result.retry ? (only) => pick(true, only) : undefined}
+          onReview={() => review(result)}
+        />
+      )}
+      {!task.busy && (
+        <Button
+          title={edit ? "Choose a photo" : "Choose photos"}
+          icon="images-outline"
+          secondary={!!result?.pages.length}
+          onPress={() => pick()}
+        />
+      )}
+    </WorkspaceScreen>
+  );
+}
+
+function WorkspaceList() {
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [document, setDocument] = useState<LocalDocument>();
   const task = useTask();

@@ -195,7 +195,7 @@ export default function Receipts() {
             const dir = new Directory(Paths.document, "ScanDoc", "Exports");
             dir.create({ idempotent: true, intermediates: true });
             const file = new File(dir, `Expenses_${Crypto.randomUUID()}.csv`);
-            file.write(receiptCsv(csvRows));
+            await file.write(receiptCsv(csvRows));
             beginSystemFlow();
             await Sharing.shareAsync(file.uri, { mimeType: "text/csv" });
           })

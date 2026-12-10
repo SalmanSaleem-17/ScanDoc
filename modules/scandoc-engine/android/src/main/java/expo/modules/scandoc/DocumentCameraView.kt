@@ -45,13 +45,18 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
   @Volatile private var sensorToView: Matrix?=null
   @Volatile private var running=false
   @Volatile private var capturing=false
-  @Volatile private var latest: TrackingResult?=null
-  @Volatile private var latestAt=0L
-  @Volatile private var liveSensorCorners: FloatArray?=null
+  private data class AnalyzedFrame(
+    val result: TrackingResult,
+    val at: Long,
+    val sensorCorners: FloatArray?,
+    val focusPoint: PointF?,
+  )
+  @Volatile private var latest: AnalyzedFrame? = null
   private val latencies=java.util.ArrayDeque<Long>()
   private var measuredAt=0L;private var measuredCount=0;private var measuredFps=0.0
   private var lastAnalysis=0L;private var interval=80L
   private var flashMode=ImageCapture.FLASH_MODE_OFF
+  private var torchEnabled = false
   private var disposed=false
   var cameraActive=true
     set(value){field=value;if(value)start() else stop()}
@@ -109,7 +114,24 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
   }
   override fun onAttachedToWindow(){super.onAttachedToWindow();post{start()}}
   override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
-  fun setFlash(value: String){flashMode=when(value){"on"->ImageCapture.FLASH_MODE_ON;"auto"->ImageCapture.FLASH_MODE_AUTO;else->ImageCapture.FLASH_MODE_OFF};controller?.imageCaptureFlashMode=flashMode}
+  fun setFlash(value: String) {
+    flashMode = when (value) {
+      "on" -> ImageCapture.FLASH_MODE_ON
+      "auto" -> ImageCapture.FLASH_MODE_AUTO
+      else -> ImageCapture.FLASH_MODE_OFF
+    }
+    torchEnabled = value == "torch"
+    controller?.let {
+      it.imageCaptureFlashMode = flashMode
+      applyTorch(it)
+    }
+  }
+
+  private fun applyTorch(camera: LifecycleCameraController) {
+    if (camera.cameraInfo?.hasFlashUnit() == true) {
+      camera.cameraControl?.enableTorch(torchEnabled)
+    }
+  }
   private fun start(){
     if(disposed || !cameraActive || !isAttachedToWindow || controller!=null)return
     try {
@@ -127,7 +149,10 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
       next.isTapToFocusEnabled=true;next.isPinchToZoomEnabled=true
       next.setImageAnalysisAnalyzer(executor,object:ImageAnalysis.Analyzer {
         override fun getTargetCoordinateSystem()=ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED
-        override fun updateTransform(matrix: Matrix?){sensorToView=matrix?.let { Matrix(it) }}
+        override fun updateTransform(matrix: Matrix?) {
+          if (sensorToView != matrix) latest = null
+          sensorToView = matrix?.let { Matrix(it) }
+        }
         override fun analyze(image: ImageProxy){analyzeFrame(image)}
       })
       preview.controller=next;controller=next;running=true
@@ -137,7 +162,10 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
       preview.previewStreamState.observe(owner) { state ->
         android.util.Log.d(TAG,"preview stream state $state")
         if(state==PreviewView.StreamState.STREAMING)streaming=true
-        if(running && state==PreviewView.StreamState.STREAMING)onReady(mapOf("ready" to true))
+        if (running && controller === next && state == PreviewView.StreamState.STREAMING) {
+          applyTorch(next)
+          onReady(mapOf("ready" to true))
+        }
       }
       kicksLeft=60
       removeCallbacks(kick);postDelayed(kick,250)
@@ -158,7 +186,7 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
     if(!capturing)executor.shutdown()
   }
   private fun stop(){
-    running=false;removeCallbacks(kick);latest=null;latestAt=0;sensorToView=null
+    running=false;removeCallbacks(kick);latest=null;sensorToView=null
     lifecycle?.let{preview.previewStreamState.removeObservers(it)};lifecycle=null
     controller?.clearImageAnalysisAnalyzer();controller?.unbind();controller=null;preview.controller=null
     overlay.show(null,false)
@@ -169,7 +197,7 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
     try {
       if(!running || capturing || started-lastAnalysis<interval)return
       lastAnalysis=started
-      val mapping=sensorToView?.let{Matrix(it)} ?: return
+      val mapping = sensorToView ?: return
       val inverse=PreviewCoordinates.bufferToPreview(image.imageInfo.sensorToBufferTransformMatrix,mapping) ?: return
       val w=image.width;val h=image.height;val plane=image.planes[0]
       if(bytes.size!=w*h)bytes=ByteArray(w*h)
@@ -177,8 +205,8 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
       for(y in 0 until h)for(x in 0 until w)bytes[y*w+x]=buffer.get(origin+y*plane.rowStride+x*plane.pixelStride)
       val frame=gray ?: Mat().also{gray=it};frame.create(h,w,CvType.CV_8UC1);frame.put(0,0,bytes)
       val cv=detector ?: DocumentDetector().also{detector=it}
-      var page=cv.detect(frame,latest?.page?.corners)
-      liveSensorCorners=if(page!=null && page.confidence>=.84) {
+      var page=cv.detect(frame,latest?.result?.page?.corners)
+      val sensorCorners = if(page!=null && page.confidence>=.84) {
         val p=page.corners.flatMap{listOf((it.x*w).toFloat(),(it.y*h).toFloat())}.toFloatArray()
         val toSensor=Matrix()
         if(image.imageInfo.sensorToBufferTransformMatrix.invert(toSensor)){toSensor.mapPoints(p);p}else null
@@ -191,9 +219,15 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
         val visibleArea=kotlin.math.abs((0..3).sumOf { i -> val j=(i+1)%4;(p[i*2]*p[j*2+1]-p[j*2]*p[i*2+1]).toDouble() })/2
         page=page.copy(fullyVisible=page.fullyVisible && visible,coverage=visibleArea/maxOf(1.0,width.toDouble()*height))
       }
-      val result=tracker.update(page,started);latest=result;latestAt=started
+      val signature = page?.takeIf { it.fullyVisible && it.sharpness >= 55 }?.let { cv.signature(it.corners) }
+      val result=tracker.update(page,started,signature)
       val points=result.quad?.flatMap{listOf((it.x*w).toFloat(),(it.y*h).toFloat())}?.toFloatArray()
       if(points!=null)inverse.mapPoints(points)
+      val focusPoint = points?.let {
+        PointF((it[0] + it[2] + it[4] + it[6]) / 4, (it[1] + it[3] + it[5] + it[7]) / 4)
+      }
+      if (!running || sensorToView !== mapping) return
+      latest = AnalyzedFrame(result, started, sensorCorners, focusPoint)
       val elapsed=SystemClock.elapsedRealtime()-started
       interval=(elapsed*2).coerceIn(67L,200L)
       if(android.os.Build.VERSION.SDK_INT>=29 && (context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus>=3)interval=maxOf(interval,250L)
@@ -204,23 +238,24 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
       val sorted=latencies.sorted();val p95=sorted[((sorted.size-1)*.95).toInt()]
       val average=latencies.average()
       post {
-        if(!running)return@post
+        if (!running || sensorToView !== mapping) return@post
         overlay.show(points,result.ready)
         onDetection(mapOf("state" to result.state,"guidance" to result.guidance,"progress" to result.progress,
           "captureReady" to result.ready,"confidence" to (page?.confidence?:0.0),"sharpness" to (page?.sharpness?:0.0),
           "brightness" to (page?.brightness?:0.0),"coverage" to (page?.coverage?:0.0),"motion" to result.motion,
           "processingMs" to elapsed,"analysisFps" to measuredFps,"p95Ms" to p95,"averageMs" to average))
       }
-    }catch(_:Exception){latest=null;latestAt=0;tracker.reset();post{overlay.show(null,false)}}
+    }catch(_:Exception){latest=null;tracker.reset();post{overlay.show(null,false)}}
     finally{image.close()}
   }
   fun capture(automatic: Boolean,promise: Promise){
     val camera=controller
-    if(camera==null || capturing || !running || (automatic && (latest?.ready!=true || SystemClock.elapsedRealtime()-latestAt>300))){
+    val frame = latest?.takeIf { SystemClock.elapsedRealtime() - it.at <= 300 }
+    if(camera==null || capturing || !running || (automatic && frame?.result?.ready != true)){
       promise.reject("NOT_READY","Camera is not ready. Try again.",null);return
     }
     capturing=true
-    val sensorHint=if(SystemClock.elapsedRealtime()-latestAt<300)liveSensorCorners?.clone() else null
+    val sensorHint = frame?.sensorCorners?.clone()
     val folder=File(context.cacheDir,"ScanDocCaptures").apply{mkdirs()}
     val output=File(folder,"${UUID.randomUUID()}.jpg")
     // Focus and meter on the page itself before the shutter: an automatic
@@ -229,6 +264,12 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
     // bounded so a camera that cannot focus (fixed-focus, or already locked)
     // never blocks the shot.
     fun shoot() {
+      if (!running || controller !== camera) {
+        capturing = false
+        if (disposed) executor.shutdown()
+        promise.reject("NOT_READY", "Camera is not ready. Try again.", null)
+        return
+      }
       try {
         camera.takePicture(executor,object:ImageCapture.OnImageCapturedCallback(){
         override fun onCaptureSuccess(image:ImageProxy){
@@ -254,11 +295,10 @@ class DocumentCameraView(context: Context, appContext: AppContext) : ExpoView(co
         })
       }catch(_:Exception){capturing=false;output.delete();promise.reject("CAPTURE_FAILED","Could not capture. Try again.",null)}
     }
-    val quad=latest?.quad
-    if(automatic && quad!=null && width>0 && height>0){
+    val focusPoint = frame?.focusPoint
+    if(automatic && focusPoint != null){
       try {
-        val cx=(quad.sumOf { it.x }/4*width).toFloat(); val cy=(quad.sumOf { it.y }/4*height).toFloat()
-        val point=preview.meteringPointFactory.createPoint(cx,cy)
+        val point=preview.meteringPointFactory.createPoint(focusPoint.x, focusPoint.y)
         val action=FocusMeteringAction.Builder(point,FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE).setAutoCancelDuration(3,java.util.concurrent.TimeUnit.SECONDS).build()
         val future=camera.cameraControl?.startFocusAndMetering(action)
         if(future==null){shoot();return}

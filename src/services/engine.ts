@@ -1,7 +1,7 @@
 import {
   requireOptionalNativeModule,
   type EventSubscription,
-} from "expo-modules-core";
+} from "expo";
 import { Directory, Paths } from "expo-file-system";
 import * as Crypto from "expo-crypto";
 

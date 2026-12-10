@@ -1,6 +1,6 @@
 # ScanDoc: Scanner, PDF & OCR
 
-Android-first, offline document toolkit using Expo SDK 57, React Native 0.86, Expo Router and TypeScript. Published on Google Play as com.scandoc.scanner; release builds come from EAS with the locally held keystore described below.
+Android-first, offline document toolkit using Expo SDK 58, React Native 0.88, Expo Router and TypeScript. Published on Google Play as com.scandoc.scanner; release builds come from EAS with the locally held keystore described below.
 
 ## Run the preview
 
@@ -9,7 +9,7 @@ npm.cmd install
 npm.cmd start -- --go --clear
 ```
 
-Use matching Expo Go SDK 57. The library, import/share, compression, camera, persistent drafts and receipt CSV work in Expo Go. Advanced processing clearly identifies when the native engine is missing.
+Use matching Expo Go SDK 58. The library, import/share, compression, camera, persistent drafts and receipt CSV work in Expo Go. Advanced processing clearly identifies when the native engine is missing.
 
 ## Run all processing tools
 

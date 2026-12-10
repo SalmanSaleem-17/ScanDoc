@@ -126,6 +126,42 @@ export default function Settings() {
           </Pressable>
         ))}
       </Card>
+      <Section title="Folders & lock" />
+      <Card style={{ gap: 14 }}>
+        <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
+          <Icon name="folder-outline" />
+          <View style={{ flex: 1 }}>
+            <Label style={{ fontWeight: "600" }}>Folders</Label>
+            <Label style={{ color: colors.secondary, fontSize: 13 }}>
+              {lockedPaths.length
+                ? `${lockedPaths.length} locked ${lockedPaths.length === 1 ? "folder" : "folders"} · ${unlocked ? "unlocked for this session" : "locked"}`
+                : "Group documents by subject; lock private ones with a PIN."}
+            </Label>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Manage folders" onPress={() => router.push("/folders")} style={{ minHeight: 48, minWidth: 48, justifyContent: "center" }}>
+            <Label style={{ color: colors.blueText, fontSize: 13 }}>Manage</Label>
+          </Pressable>
+        </View>
+        <View style={{ height: 1, backgroundColor: colors.border }} />
+        <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
+          <Icon name={pinExists ? "keypad-outline" : "lock-closed-outline"} />
+          <View style={{ flex: 1 }}>
+            <Label style={{ fontWeight: "600" }}>Folder PIN</Label>
+            <Label style={{ color: colors.secondary, fontSize: 13 }}>
+              {pinExists === null ? "…" : pinExists ? "Set · stored only on this phone, no recovery" : "Not set · chosen when you first lock a folder"}
+            </Label>
+          </View>
+          {pinExists && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Change PIN" onPress={() => setPin("change")} style={{ minHeight: 48, minWidth: 48, justifyContent: "center" }}>
+              <Label style={{ color: colors.blueText, fontSize: 13 }}>Change</Label>
+            </Pressable>
+          )}
+        </View>
+        {unlocked && (
+          <Button title="Lock folders now" icon="lock-closed-outline" secondary onPress={lockNow} />
+        )}
+      </Card>
+      <PinGate visible={pin !== null} mode={pin ?? "unlock"} onDone={() => setPin(null)} onClose={() => setPin(null)} />
       <Section title="Storage" />
       <Card style={{ gap: 14 }}>
         <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
@@ -175,9 +211,9 @@ export default function Settings() {
                   ),
                 )
             }
-            style={{ minHeight: 44, justifyContent: "center" }}
+            style={{ minHeight: 48, minWidth: 48, justifyContent: "center" }}
           >
-            <Label style={{ color: colors.blue, fontSize: 13 }}>
+            <Label style={{ color: colors.blueText, fontSize: 13 }}>
               {exportDir ? "Change" : "Choose"}
             </Label>
           </Pressable>
@@ -191,42 +227,6 @@ export default function Settings() {
           />
         )}
       </Card>
-      <Section title="Folders & lock" />
-      <Card style={{ gap: 14 }}>
-        <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
-          <Icon name="folder-outline" />
-          <View style={{ flex: 1 }}>
-            <Label style={{ fontWeight: "600" }}>Folders</Label>
-            <Label style={{ color: colors.secondary, fontSize: 13 }}>
-              {lockedPaths.length
-                ? `${lockedPaths.length} locked ${lockedPaths.length === 1 ? "folder" : "folders"} · ${unlocked ? "unlocked for this session" : "locked"}`
-                : "Group documents by subject; lock private ones with a PIN."}
-            </Label>
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Manage folders" onPress={() => router.push("/folders")} style={{ minHeight: 44, justifyContent: "center" }}>
-            <Label style={{ color: colors.blue, fontSize: 13 }}>Manage</Label>
-          </Pressable>
-        </View>
-        <View style={{ height: 1, backgroundColor: colors.border }} />
-        <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
-          <Icon name={pinExists ? "keypad-outline" : "lock-closed-outline"} />
-          <View style={{ flex: 1 }}>
-            <Label style={{ fontWeight: "600" }}>Folder PIN</Label>
-            <Label style={{ color: colors.secondary, fontSize: 13 }}>
-              {pinExists === null ? "…" : pinExists ? "Set · stored only on this phone, no recovery" : "Not set · chosen when you first lock a folder"}
-            </Label>
-          </View>
-          {pinExists && (
-            <Pressable accessibilityRole="button" accessibilityLabel="Change PIN" onPress={() => setPin("change")} style={{ minHeight: 44, justifyContent: "center" }}>
-              <Label style={{ color: colors.blue, fontSize: 13 }}>Change</Label>
-            </Pressable>
-          )}
-        </View>
-        {unlocked && (
-          <Button title="Lock folders now" icon="lock-closed-outline" secondary onPress={lockNow} />
-        )}
-      </Card>
-      <PinGate visible={pin !== null} mode={pin ?? "unlock"} onDone={() => setPin(null)} onClose={() => setPin(null)} />
       <Section title="Privacy" />
       <Card style={{ gap: 16 }}>
         <View style={{ flexDirection: "row", gap: 12 }}>
@@ -236,8 +236,7 @@ export default function Settings() {
             <Label
               style={{ color: colors.secondary, fontSize: 13, marginTop: 5 }}
             >
-              Documents and their text stay in this app&rsquo;s private storage.
-              Nothing is uploaded.
+              ScanDoc processes documents on this device and keeps its library in private storage. You choose when to share or export a copy.
             </Label>
           </View>
         </View>
@@ -316,7 +315,7 @@ export default function Settings() {
       <Card style={{ gap: 12 }}>
         <Label style={{ fontWeight: "600" }}>ScanDoc: Scanner, PDF & OCR</Label>
         <Label style={{ color: colors.secondary, fontSize: 13 }}>
-          {`Version ${Constants.expoConfig?.version ?? "1.0.0"} · Documents never leave this device`}
+          {`Version ${Constants.expoConfig?.version ?? "1.0.0"}`}
         </Label>
       </Card>
     </Screen>
@@ -353,9 +352,9 @@ function RewardRow({
         accessibilityState={{ disabled: !ready }}
         disabled={!ready}
         onPress={onPress}
-        style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: "center", opacity: ready ? 1 : 0.5 }}
+        style={{ minHeight: 48, minWidth: 48, paddingHorizontal: 12, justifyContent: "center", opacity: ready ? 1 : 0.5 }}
       >
-        <Label style={{ color: colors.blue, fontSize: 13, fontWeight: "600" }}>Watch</Label>
+        <Label style={{ color: colors.blueText, fontSize: 13, fontWeight: "600" }}>Watch</Label>
       </Pressable>
     </View>
   );

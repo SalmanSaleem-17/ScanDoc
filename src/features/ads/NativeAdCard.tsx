@@ -133,7 +133,7 @@ export function NativeAdCard({ style }: { style?: ViewStyle }) {
             borderRadius: 12,
             overflow: "hidden",
             backgroundColor: colors.blue,
-            color: "#FFFFFF",
+            color: colors.onBlue,
             fontWeight: "700",
             fontSize: 14,
           }}

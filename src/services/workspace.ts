@@ -3,6 +3,8 @@ import { File, FileMode, Paths } from "expo-file-system";
 import { openDatabase, draftsDir, transaction } from "./database";
 import { importFile } from "./storage";
 import { matchesHeader } from "../utils/files.mjs";
+import type { LocalDocument } from "../types/document";
+import { validCorners } from "../features/workflows/logic.mjs";
 export type Preset = "document" | "receipt" | "study" | "book";
 export type Draft = {
   id: string;
@@ -11,12 +13,25 @@ export type Draft = {
   updatedAt: number;
   /** Document these pages will be appended to when the draft is finished. */
   appendTo: string | null;
+  exportedDocumentId: string | null;
 };
 export type DraftPage = {
   id: string;
   draftId: string;
   path: string;
   position: number;
+  source: DraftPageSource | null;
+  suggestedCorners: string | null;
+  needsCropReview: 0 | 1;
+  /** An advisory about the photo itself, such as "Possible blur". */
+  qualityNote: string | null;
+};
+export const UNSUPPORTED_IMAGE = "Choose a JPEG, PNG, or WebP image.";
+export type DraftPageSource = "camera" | "gallery";
+export type DraftPagePreparation = {
+  source: DraftPageSource;
+  suggestedCorners?: number[];
+  needsCropReview?: boolean;
 };
 export type Receipt = {
   documentId: string;
@@ -29,7 +44,7 @@ export type Receipt = {
 export const workspaceDb = openDatabase;
 export async function listDrafts() {
   return (await workspaceDb()).getAllAsync<Draft>(
-    "SELECT * FROM drafts ORDER BY updatedAt DESC",
+    "SELECT * FROM drafts WHERE exportedDocumentId IS NULL ORDER BY updatedAt DESC",
   );
 }
 export async function createDraft(
@@ -42,6 +57,7 @@ export async function createDraft(
     preset,
     updatedAt: Date.now(),
     appendTo,
+    exportedDocumentId: null,
   };
   await (
     await workspaceDb()
@@ -70,18 +86,29 @@ export async function listPages(id: string) {
 export function pageUri(page: DraftPage) {
   return new File(draftsDir, page.path).uri;
 }
-export async function addPage(draftId: string, uri: string) {
-  const db = await workspaceDb();
-  const id = Crypto.randomUUID();
-  const input = new File(uri);
+async function imageExtension(input: File) {
   const handle = input.open(FileMode.ReadOnly);
-  let extension: string | undefined;
-  try { const header = handle.readBytes(Math.min(12, input.size)); extension = ["jpg", "png", "webp"].find(ext => matchesHeader(`page.${ext}`, header)); } finally { handle.close(); }
-  if (!extension) throw new Error("Choose a JPEG, PNG, or WebP image.");
+  try {
+    const header = await handle.readBytes(Math.min(12, input.size));
+    const extension = ["jpg", "png", "webp"].find((ext) => matchesHeader(`page.${ext}`, header));
+    if (!extension) throw new Error(UNSUPPORTED_IMAGE);
+    return extension;
+  } finally {
+    handle.close();
+  }
+}
+
+export async function addPage(
+  draftId: string,
+  uri: string,
+  options: { source?: DraftPageSource } = {},
+) {
+  const id = Crypto.randomUUID();
+  const source = new File(uri);
+  const extension = await imageExtension(source);
   const path = `${id}.${extension}`;
   const output = new File(draftsDir, path);
   try {
-    const source = new File(uri);
     if (Paths.availableDiskSpace < source.size + 10 * 1024 * 1024)
       throw new Error("Not enough storage.");
     // copy() is asynchronous on the native side. Without the await the row
@@ -91,7 +118,7 @@ export async function addPage(draftId: string, uri: string) {
     await source.copy(output);
     await transaction(async (tx) => {
       if (
-        !(await tx.getFirstAsync("SELECT id FROM drafts WHERE id=?", draftId))
+        !(await tx.getFirstAsync("SELECT id FROM drafts WHERE id=? AND exportedDocumentId IS NULL", draftId))
       )
         throw new Error("Draft no longer exists.");
       const count = await tx.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM draft_pages WHERE draftId=?",draftId);
@@ -101,12 +128,16 @@ export async function addPage(draftId: string, uri: string) {
         draftId,
       );
       await tx.runAsync(
-        "INSERT INTO draft_pages VALUES (?,?,?,?)",
+        "INSERT INTO draft_pages (id, draftId, path, position, source, needsCropReview) VALUES (?,?,?,?,?,?)",
         id,
         draftId,
         path,
         row!.position,
+        options.source ?? null,
+        options.source ? 1 : 0,
       );
+      if (options.source)
+        await tx.runAsync("INSERT INTO draft_page_sources (pageId, path) VALUES (?,?)", id, path);
       await tx.runAsync(
         "UPDATE drafts SET updatedAt=? WHERE id=?",
         Date.now(),
@@ -119,51 +150,194 @@ export async function addPage(draftId: string, uri: string) {
     throw error;
   }
 }
+export async function getPagePreparation(pageId: string): Promise<DraftPagePreparation | null> {
+  const page = await (await workspaceDb()).getFirstAsync<DraftPage>(
+    "SELECT * FROM draft_pages WHERE id=?", pageId,
+  );
+  if (!page?.source) return null;
+  let suggestedCorners: number[] | undefined;
+  try {
+    const corners = JSON.parse(page.suggestedCorners ?? "null");
+    if (Array.isArray(corners) && validCorners(corners)) suggestedCorners = corners;
+  } catch {}
+  return { source: page.source, suggestedCorners, needsCropReview: !!page.needsCropReview };
+}
+
+export async function setPagePreparation(pageId: string, preparation: DraftPagePreparation) {
+  const corners = preparation.suggestedCorners;
+  await transaction(async (tx) => {
+    await tx.runAsync(
+      "UPDATE draft_pages SET source=?, suggestedCorners=?, needsCropReview=? WHERE id=?",
+      preparation.source,
+      corners && validCorners(corners) ? JSON.stringify(corners) : null,
+      preparation.needsCropReview ? 1 : 0,
+      pageId,
+    );
+  });
+}
+
+export async function setPageQualityNote(pageId: string, note: string | null) {
+  await transaction(async (tx) => {
+    await tx.runAsync("UPDATE draft_pages SET qualityNote=? WHERE id=?", note, pageId);
+  });
+}
+
+export function documentSourceForPages(pages: DraftPage[]): LocalDocument["source"] {
+  if (pages.some((page) => page.source === "camera")) return "camera";
+  if (pages.some((page) => page.source === "gallery")) return "scan";
+  return "import";
+}
+
 export async function preservePageOriginal(page: DraftPage) {
-  await (await workspaceDb()).runAsync("INSERT OR IGNORE INTO draft_page_sources SELECT id,path FROM draft_pages WHERE id=?", page.id);
+  await transaction(async (tx) => {
+    await tx.runAsync(
+      "INSERT OR IGNORE INTO draft_page_sources SELECT id,path FROM draft_pages WHERE id=? AND path=?",
+      page.id, page.path,
+    );
+  });
 }
 export async function originalPageUri(page: DraftPage) {
   const source = await (await workspaceDb()).getFirstAsync<{path: string}>("SELECT path FROM draft_page_sources WHERE pageId=?", page.id);
   return source ? new File(draftsDir, source.path).uri : undefined;
 }
-export async function replacePage(page: DraftPage, uri: string) {
-  const db = await workspaceDb();
-  const next = `${Crypto.randomUUID()}.jpg`;
-  const output = new File(draftsDir, next);
-  try {
-    await new File(uri).copy(output);
-  } catch (error) {
+type PageFiles = {
+  id: string;
+  draftId: string;
+  position: number;
+  path: string;
+  sourcePath: string | null;
+  basePath: string | null;
+};
+const pageFilesSql = `SELECT p.id, p.draftId, p.position, p.path, s.path AS sourcePath, e.basePath
+  FROM draft_pages p
+  LEFT JOIN draft_page_sources s ON s.pageId=p.id
+  LEFT JOIN draft_page_edits e ON e.pageId=p.id`;
+
+function deleteDraftFiles(paths: Iterable<string | null>) {
+  for (const path of new Set(paths)) {
+    if (!path) continue;
     try {
-      if (output.exists) output.delete();
+      const file = new File(draftsDir, path);
+      if (file.exists) file.delete();
     } catch {}
-    throw error;
   }
-  try {
-    const updated = await db.runAsync(
-      "UPDATE draft_pages SET path=? WHERE id=?",
-      next,
-      page.id,
-    );
-    if (!updated.changes) throw new Error("Page no longer exists.");
-  } catch (error) {
-    output.delete();
-    throw error;
-  }
-  try {
-    const source = await (await workspaceDb()).getFirstAsync<{path: string}>("SELECT path FROM draft_page_sources WHERE pageId=?", page.id);
-    if (source?.path !== page.path) new File(draftsDir, page.path).delete();
-  } catch {}
 }
+
+type PageReplacementOptions = {
+  edit?: { basePath: string; recipe: string };
+  keepPreparation?: boolean;
+  preparation?: DraftPagePreparation;
+};
+type PageReplacement = { page: DraftPage; uri: string; options?: PageReplacementOptions };
+
+export async function replacePages(replacements: PageReplacement[], signal?: AbortSignal): Promise<DraftPage[]> {
+  if (!replacements.length) return [];
+  const copies: (PageReplacement & { path: string })[] = [];
+  const obsolete = new Set<string>();
+  let updatedPages: DraftPage[];
+  try {
+    for (const replacement of replacements) {
+      if (signal?.aborted) throw new Error("Operation cancelled.");
+      const input = new File(replacement.uri);
+      const extension = await imageExtension(input);
+      const path = `${Crypto.randomUUID()}.${extension}`;
+      copies.push({ ...replacement, path });
+      await input.copy(new File(draftsDir, path));
+    }
+    updatedPages = await transaction(async (tx) => {
+      const drafts = new Set<string>();
+      const updatedPages: DraftPage[] = [];
+      for (const { page, path, options } of copies) {
+        if (signal?.aborted) throw new Error("Operation cancelled.");
+        const current = await tx.getFirstAsync<PageFiles>(`${pageFilesSql} WHERE p.id=?`, page.id);
+        if (!current || current.path !== page.path)
+          throw new Error("This page changed. Reopen it and try again.");
+        const edit = options?.edit;
+        let original = current.sourcePath;
+        if (edit) {
+          if (![current.path, original, current.basePath].includes(edit.basePath))
+            throw new Error("This page's edit source changed. Reopen it and try again.");
+          if (!original) {
+            original = current.path;
+            await tx.runAsync("INSERT INTO draft_page_sources VALUES(?,?)", page.id, original);
+          }
+          await tx.runAsync(
+            "INSERT OR REPLACE INTO draft_page_edits (pageId, basePath, recipe) VALUES (?,?,?)",
+            page.id, edit.basePath, edit.recipe,
+          );
+        } else {
+          await tx.runAsync("DELETE FROM draft_page_edits WHERE pageId=?", page.id);
+        }
+        const keepPreparation = !!options?.keepPreparation;
+        const preparation = options?.preparation;
+        await tx.runAsync("UPDATE draft_pages SET path=? WHERE id=?", path, page.id);
+        if (preparation) {
+          const corners = preparation.suggestedCorners;
+          await tx.runAsync(
+            "UPDATE draft_pages SET source=?, suggestedCorners=?, needsCropReview=? WHERE id=?",
+            preparation.source,
+            corners && validCorners(corners) ? JSON.stringify(corners) : null,
+            preparation.needsCropReview ? 1 : 0,
+            page.id,
+          );
+        } else if (!keepPreparation) {
+          await tx.runAsync(
+            "UPDATE draft_pages SET needsCropReview=0, suggestedCorners=CASE WHEN ? THEN suggestedCorners ELSE NULL END WHERE id=?",
+            edit ? 1 : 0, page.id,
+          );
+        }
+        const updatedPage = await tx.getFirstAsync<DraftPage>("SELECT * FROM draft_pages WHERE id=?", page.id);
+        updatedPages.push(updatedPage!);
+        for (const oldPath of [current.path, current.basePath])
+          if (oldPath && oldPath !== original && oldPath !== edit?.basePath)
+            obsolete.add(oldPath);
+        drafts.add(current.draftId);
+      }
+      if (signal?.aborted) throw new Error("Operation cancelled.");
+      for (const draftId of drafts)
+        await tx.runAsync("UPDATE drafts SET updatedAt=? WHERE id=?", Date.now(), draftId);
+      return updatedPages;
+    });
+  } catch (error) {
+    deleteDraftFiles(copies.map(({ path }) => path));
+    throw error;
+  }
+  deleteDraftFiles(obsolete);
+  return updatedPages;
+}
+
+export async function replacePage(page: DraftPage, uri: string, options?: PageReplacementOptions) {
+  await replacePages([{ page, uri, options }]);
+}
+
 export async function removePage(page: DraftPage) {
-  const db = await workspaceDb();
-  const source = await db.getFirstAsync<{path: string}>("SELECT path FROM draft_page_sources WHERE pageId=?", page.id);
-  await transaction(async (tx) => {
+  const current = await transaction(async (tx) => {
+    const current = await tx.getFirstAsync<PageFiles>(`${pageFilesSql} WHERE p.id=?`, page.id);
+    if (!current) return null;
+    await tx.runAsync("DELETE FROM draft_page_edits WHERE pageId=?", page.id);
     await tx.runAsync("DELETE FROM draft_page_sources WHERE pageId=?", page.id);
     await tx.runAsync("DELETE FROM draft_pages WHERE id=?", page.id);
+    await tx.runAsync("UPDATE drafts SET updatedAt=? WHERE id=?", Date.now(), current.draftId);
+    return current;
   });
-  for (const path of new Set([page.path, source?.path].filter((p): p is string => !!p))) {
-    try { new File(draftsDir, path).delete(); } catch {}
-  }
+  if (current) deleteDraftFiles([current.path, current.sourcePath, current.basePath]);
+}
+
+export async function replaceDraftPageWith(previousPageId: string, nextPageId: string) {
+  if (previousPageId === nextPageId) return;
+  const previous = await transaction(async (tx) => {
+    const previous = await tx.getFirstAsync<PageFiles>(`${pageFilesSql} WHERE p.id=?`, previousPageId);
+    const next = await tx.getFirstAsync<DraftPage>("SELECT * FROM draft_pages WHERE id=?", nextPageId);
+    if (!previous || !next || previous.draftId !== next.draftId)
+      throw new Error("Both pages must be in the same draft.");
+    await tx.runAsync("DELETE FROM draft_page_edits WHERE pageId=?", previous.id);
+    await tx.runAsync("DELETE FROM draft_page_sources WHERE pageId=?", previous.id);
+    await tx.runAsync("DELETE FROM draft_pages WHERE id=?", previous.id);
+    await tx.runAsync("UPDATE draft_pages SET position=? WHERE id=?", previous.position, next.id);
+    await tx.runAsync("UPDATE drafts SET updatedAt=? WHERE id=?", Date.now(), previous.draftId);
+    return previous;
+  });
+  deleteDraftFiles([previous.path, previous.sourcePath, previous.basePath]);
 }
 export async function reorderPages(
   pages: DraftPage[],
@@ -184,17 +358,15 @@ export async function reorderPages(
   });
 }
 export async function discardDraft(id: string) {
-  const db = await workspaceDb();
-  const pages = await listPages(id);
-  const sources = await db.getAllAsync<{path: string}>("SELECT s.path FROM draft_page_sources s JOIN draft_pages p ON p.id=s.pageId WHERE p.draftId=?", id);
-  await transaction(async (tx) => {
+  const pages = await transaction(async (tx) => {
+    const pages = await tx.getAllAsync<PageFiles>(`${pageFilesSql} WHERE p.draftId=?`, id);
+    await tx.runAsync("DELETE FROM draft_page_edits WHERE pageId IN (SELECT id FROM draft_pages WHERE draftId=?)", id);
     await tx.runAsync("DELETE FROM draft_page_sources WHERE pageId IN (SELECT id FROM draft_pages WHERE draftId=?)", id);
     await tx.runAsync("DELETE FROM draft_pages WHERE draftId=?", id);
     await tx.runAsync("DELETE FROM drafts WHERE id=?", id);
+    return pages;
   });
-  for (const path of new Set([...pages, ...sources].map(p => p.path))) {
-    try { new File(draftsDir, path).delete(); } catch {}
-  }
+  deleteDraftFiles(pages.flatMap(({ path, sourcePath, basePath }) => [path, sourcePath, basePath]));
 }
 export async function saveText(documentId: string, text: string) {
   await transaction(async (tx) => {
@@ -280,13 +452,14 @@ export async function listReceipts() {
     "SELECT r.* FROM receipts r INNER JOIN documents d ON d.id=r.documentId WHERE d.trashedAt IS NULL ORDER BY date DESC",
   );
 }
-export async function storePdf(uri: string, name: string, count: number) {
-  const doc = await importFile(
+export async function storePdf(
+  uri: string, name: string, count: number, source: LocalDocument["source"] = "import",
+  draftId?: string,
+) {
+  return importFile(
     uri,
-    name.endsWith(".pdf") ? name : `${name}.pdf`,
+    /\.pdf$/i.test(name) ? name : `${name}.pdf`,
+    source,
+    { pdfPageCount: count, draftId },
   );
-  await (
-    await workspaceDb()
-  ).runAsync("UPDATE documents SET pageCount=? WHERE id=?", count, doc.id);
-  return doc;
 }

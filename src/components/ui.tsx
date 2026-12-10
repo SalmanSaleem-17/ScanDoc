@@ -1,16 +1,18 @@
 import React from "react";
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
   type TextProps,
   type ViewStyle,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme, type Tone } from "../theme/provider";
 export type IconName = React.ComponentProps<typeof Ionicons>["name"];
@@ -39,11 +41,14 @@ export function Screen({
   children,
   scroll = true,
   tabScreen = false,
-}: React.PropsWithChildren<{ scroll?: boolean; tabScreen?: boolean }>) {
+  hideFromAccessibility = false,
+}: React.PropsWithChildren<{ scroll?: boolean; tabScreen?: boolean; hideFromAccessibility?: boolean }>) {
   const { colors } = useTheme();
   return (
     <SafeAreaView
       edges={tabScreen ? ["top", "left", "right"] : ["top", "bottom", "left", "right"]}
+      importantForAccessibility={hideFromAccessibility ? "no-hide-descendants" : "auto"}
+      accessibilityElementsHidden={hideFromAccessibility}
       style={{ flex: 1, backgroundColor: colors.background }}
     >
       {scroll ? (
@@ -76,8 +81,8 @@ export function Header({
           accessibilityRole="header"
           numberOfLines={2}
           style={{
-            fontSize: 26,
-            lineHeight: 32,
+            fontSize: 24,
+            lineHeight: 30,
             fontWeight: "700",
             letterSpacing: -0.6,
           }}
@@ -86,7 +91,7 @@ export function Header({
         </Label>
         {subtitle && (
           <Label
-            style={{ color: colors.secondary, marginTop: 3, fontSize: 13 }}
+            style={{ color: colors.secondary, marginTop: 1, fontSize: 13, lineHeight: 18 }}
           >
             {subtitle}
           </Label>
@@ -106,17 +111,17 @@ export function BrandHeader({
 }) {
   const { colors } = useTheme();
   return (
-    <View style={[styles.header, { marginBottom: 18 }]}>
+    <View style={styles.header}>
       {logo}
       <View style={{ flex: 1 }}>
         <Text
           accessibilityRole="header"
-          style={{ fontSize: 26, lineHeight: 30, fontWeight: "800", letterSpacing: -0.6, color: colors.text }}
+          style={{ fontSize: 23, lineHeight: 27, fontWeight: "800", letterSpacing: -0.6, color: colors.text }}
         >
           Scan
-          <Text style={{ color: colors.blue }}>Doc</Text>
+          <Text style={{ color: colors.blueText }}>Doc</Text>
         </Text>
-        <Label style={{ color: colors.secondary, fontSize: 13, lineHeight: 18 }}>
+        <Label style={{ color: colors.secondary, fontSize: 12, lineHeight: 16 }}>
           Scanner, PDF & OCR
         </Label>
       </View>
@@ -132,6 +137,7 @@ export function Button({
   destructive,
   disabled,
   trailingIcon,
+  buttonRef,
 }: {
   title: string;
   onPress: () => void;
@@ -141,11 +147,13 @@ export function Button({
   destructive?: boolean;
   disabled?: boolean;
   trailingIcon?: IconName;
+  buttonRef?: React.Ref<React.ComponentRef<typeof Pressable>>;
 }) {
   const { colors } = useTheme();
-  const color = destructive ? colors.danger : secondary ? colors.blue : "#FFFFFF";
+  const color = destructive ? colors.danger : secondary ? colors.blueText : colors.onBlue;
   return (
     <Pressable
+      ref={buttonRef}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
@@ -163,7 +171,7 @@ export function Button({
       ]}
     >
       {icon && <Icon name={icon} color={color} size={20} />}
-      <Label style={{ color, fontWeight: "600" }}>{title}</Label>
+      <Label style={{ color, fontWeight: "600", flexShrink: 1, textAlign: "center" }}>{title}</Label>
       {trailingIcon && <Icon name={trailingIcon} color={color} size={18} />}
     </Pressable>
   );
@@ -179,15 +187,17 @@ export function IconAction({
   onPress,
   destructive,
   disabled,
+  style,
 }: {
   name: IconName;
   title: string;
   onPress: () => void;
   destructive?: boolean;
   disabled?: boolean;
+  style?: ViewStyle;
 }) {
   const { colors } = useTheme();
-  const color = destructive ? colors.danger : colors.blue;
+  const color = destructive ? colors.danger : colors.blueText;
   return (
     <Pressable
       accessibilityRole="button"
@@ -197,6 +207,7 @@ export function IconAction({
       onPress={onPress}
       style={({ pressed }) => [
         styles.iconAction,
+        style,
         {
           backgroundColor: destructive ? colors.dangerTint : colors.tint,
           opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
@@ -204,7 +215,7 @@ export function IconAction({
       ]}
     >
       <Icon name={name} color={color} size={22} />
-      <Label style={{ color, fontSize: 12, lineHeight: 16, fontWeight: "600" }}>
+      <Label style={{ color, fontSize: 12, lineHeight: 16, fontWeight: "600", textAlign: "center" }}>
         {title}
       </Label>
     </Pressable>
@@ -216,18 +227,24 @@ export function IconButton({
   label,
   onPress,
   plain = false,
+  size = 21,
+  disabled = false,
 }: {
   name: IconName;
   label: string;
   onPress: () => void;
   /** No disc, just the icon (for tight rows). */
   plain?: boolean;
+  size?: number;
+  disabled?: boolean;
 }) {
   const { colors } = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.iconButton,
@@ -236,11 +253,134 @@ export function IconButton({
           borderWidth: 1,
           borderColor: colors.border,
         },
-        { opacity: pressed ? 0.7 : 1 },
+        { opacity: disabled ? 0.45 : pressed ? 0.7 : 1 },
       ]}
     >
-      <Icon name={name} color={colors.text} size={21} />
+      <Icon name={name} color={colors.text} size={size} />
     </Pressable>
+  );
+}
+export type SheetOption = {
+  key: string;
+  title: string;
+  detail?: string;
+  icon?: IconName;
+  /** The current choice in a pick-one list: tinted, with a checkmark. */
+  selected?: boolean;
+  destructive?: boolean;
+  onPress: () => void;
+};
+/**
+ * A list of choices rising from the bottom edge: what a dropdown or a "more"
+ * button opens. Choosing a row closes the sheet first, then runs the row.
+ */
+export function OptionSheet({
+  visible,
+  title,
+  options,
+  onClose,
+}: {
+  visible: boolean;
+  title?: string;
+  options: SheetOption[];
+  onClose: () => void;
+}) {
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={{ flex: 1, justifyContent: "flex-end" }}>
+        <Pressable
+          accessible={false}
+          importantForAccessibility="no"
+          onPress={onClose}
+          style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(6,16,36,0.45)" }]}
+        />
+        <View
+          accessibilityViewIsModal
+          style={{
+            width: "100%",
+            maxWidth: 860,
+            alignSelf: "center",
+            maxHeight: "75%",
+            backgroundColor: colors.surface,
+            borderTopLeftRadius: 24,
+            borderTopRightRadius: 24,
+            paddingTop: 10,
+            paddingBottom: insets.bottom + 12,
+          }}
+        >
+          <View
+            style={{
+              alignSelf: "center",
+              width: 40,
+              height: 4,
+              borderRadius: 2,
+              backgroundColor: colors.border,
+              marginBottom: 8,
+            }}
+          />
+          <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 14, gap: 8 }}>
+            {title ? (
+              <Label accessibilityRole="header" style={{ flex: 1, fontSize: 16, fontWeight: "700", paddingVertical: 8 }}>
+                {title}
+              </Label>
+            ) : <View style={{ flex: 1 }} />}
+            <IconButton name="close-outline" label="Close menu" plain onPress={onClose} />
+          </View>
+          <ScrollView>
+            {options.map((option) => {
+              const color = option.destructive
+                ? colors.danger
+                : option.selected
+                  ? colors.blueText
+                  : colors.text;
+              return (
+                <Pressable
+                  key={option.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={option.title}
+                  accessibilityState={{ selected: !!option.selected }}
+                  onPress={() => {
+                    onClose();
+                    option.onPress();
+                  }}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 14,
+                    minHeight: 52,
+                    paddingHorizontal: 20,
+                    paddingVertical: 8,
+                    backgroundColor: pressed || option.selected ? colors.tint : "transparent",
+                  })}
+                >
+                  {option.icon && <Icon name={option.icon} size={21} color={color} />}
+                  <View style={{ flex: 1 }}>
+                    <Label style={{ color, fontWeight: option.selected ? "600" : "500" }}>
+                      {option.title}
+                    </Label>
+                    {!!option.detail && (
+                      <Label style={{ fontSize: 12, lineHeight: 16, color: colors.secondary }}>
+                        {option.detail}
+                      </Label>
+                    )}
+                  </View>
+                  {option.selected && <Icon name="checkmark" size={20} />}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
   );
 }
 export function Card({
@@ -288,30 +428,37 @@ export function ToolTile({
       style={({ pressed }) => ({
         width,
         alignItems: "center",
-        gap: 8,
+        gap: 6,
         opacity: disabled ? 0.45 : pressed ? 0.7 : 1,
       })}
     >
       <View
         style={{
           width,
-          height: Math.round(width * 0.68),
-          borderRadius: 18,
+          height: Math.min(72, Math.round(width * 0.78)),
+          borderRadius: width < 80 ? 16 : 18,
           backgroundColor: pair.bg,
           alignItems: "center",
           justifyContent: "center",
         }}
       >
-        <Icon name={icon} color={pair.fg} size={Math.round(width * 0.36)} />
+        <Icon name={icon} color={pair.fg} size={Math.min(32, Math.round(width * 0.4))} />
       </View>
       <Label
-        numberOfLines={2}
-        style={{ fontSize: 13, lineHeight: 17, fontWeight: "600", textAlign: "center" }}
+        style={{ fontSize: width < 80 ? 12 : 13, lineHeight: width < 80 ? 16 : 17, fontWeight: "600", textAlign: "center" }}
       >
         {title}
       </Label>
     </Pressable>
   );
+}
+export function useToolTileWidth() {
+  const { width, fontScale } = useWindowDimensions();
+  const contentWidth = Math.min(width, 860) - 40;
+  // Four across on every phone. Only large text drops a column or two, so the
+  // two-word titles still fit under their tiles.
+  const columns = fontScale < 1.3 ? 4 : contentWidth < 340 ? 2 : 3;
+  return Math.floor((contentWidth - (columns - 1) * 12) / columns);
 }
 /** Icon disc, title, detail and a chevron: list rows that go somewhere. */
 export function RowCard({
@@ -380,10 +527,15 @@ export function SearchBar({
   value,
   onChangeText,
   placeholder = "Search documents",
+  pill = false,
+  inputRef,
 }: {
   value: string;
   onChangeText: (text: string) => void;
   placeholder?: string;
+  /** Fully rounded ends. */
+  pill?: boolean;
+  inputRef?: React.Ref<React.ComponentRef<typeof TextInput>>;
 }) {
   const { colors } = useTheme();
   return (
@@ -391,17 +543,23 @@ export function SearchBar({
       style={[
         styles.search,
         { backgroundColor: colors.surface, borderColor: colors.border },
+        pill && { borderRadius: 26, paddingHorizontal: 18 },
       ]}
     >
       <Icon name="search-outline" color={colors.secondary} size={20} />
       <TextInput
+        ref={inputRef}
         accessibilityLabel={placeholder}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
         placeholderTextColor={colors.secondary}
+        returnKeyType="search"
         style={{ flex: 1, color: colors.text, minHeight: 48, fontSize: 14 }}
       />
+      {!!value && (
+        <IconButton name="close-circle-outline" label="Clear search" plain onPress={() => onChangeText("")} />
+      )}
     </View>
   );
 }
@@ -416,10 +574,10 @@ export function Section({
 }) {
   const { colors } = useTheme();
   return (
-    <View style={[styles.header, { marginTop: 24, marginBottom: 14 }]}>
+    <View style={[styles.header, { marginTop: 18, marginBottom: 8, minHeight: 32 }]}>
       <Label
         accessibilityRole="header"
-        style={{ fontSize: 20, fontWeight: "700", letterSpacing: -0.4, flex: 1 }}
+        style={{ fontSize: 18, lineHeight: 24, fontWeight: "700", letterSpacing: -0.4, flex: 1 }}
       >
         {title}
       </Label>
@@ -427,9 +585,11 @@ export function Section({
         <Pressable
           onPress={onPress}
           accessibilityRole="button"
-          style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 2 }}
+          // A short row with the full touch target kept around it.
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={{ minHeight: 32, flexDirection: "row", alignItems: "center", gap: 2 }}
         >
-          <Label style={{ color: colors.blue, fontSize: 14, fontWeight: "600" }}>{action}</Label>
+          <Label style={{ color: colors.blueText, fontSize: 14, fontWeight: "600" }}>{action}</Label>
           <Icon name="chevron-forward" size={16} />
         </Pressable>
       )}
@@ -493,12 +653,12 @@ export function SegmentedControl<T extends string>({
             <Pressable
               key={option.value}
               accessibilityRole="radio"
-              accessibilityState={{ selected }}
+              accessibilityState={{ checked: selected }}
               onPress={() => onChange(option.value)}
               style={{
                 flexGrow: 1,
                 minWidth: 96,
-                minHeight: 46,
+                minHeight: 48,
                 alignItems: "center",
                 justifyContent: "center",
                 paddingHorizontal: 14,
@@ -512,7 +672,7 @@ export function SegmentedControl<T extends string>({
                 style={{
                   fontSize: 13,
                   fontWeight: selected ? "600" : "400",
-                  color: selected ? colors.blue : colors.text,
+                  color: selected ? colors.blueText : colors.text,
                 }}
               >
                 {option.title}
@@ -566,7 +726,7 @@ export function Toggle({
           justifyContent: "center",
         }}
       >
-        {value && <Icon name="checkmark" size={15} color="#FFFFFF" />}
+        {value && <Icon name="checkmark" size={15} color={colors.onBlue} />}
       </View>
       <View style={{ flex: 1 }}>
         <Label style={{ fontSize: 14 }}>{label}</Label>
@@ -588,7 +748,8 @@ export function Loading({ text = "Opening your library…" }: { text?: string })
 }
 const styles = StyleSheet.create({
   content: {
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingTop: 12,
     paddingBottom: 24,
     width: "100%",
     maxWidth: 860,
@@ -597,7 +758,7 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    marginBottom: 20,
+    marginBottom: 14,
     gap: 12,
   },
   button: {
@@ -611,9 +772,9 @@ const styles = StyleSheet.create({
     gap: 9,
   },
   iconButton: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: "center",
     justifyContent: "center",
   },

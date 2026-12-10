@@ -17,8 +17,9 @@ export async function importFile(
   uri: string,
   name: string,
   source: LocalDocument["source"] = "import",
+  options: { pdfPageCount?: number; draftId?: string } = {},
 ) {
-  const connection = await openDatabase();
+  await openDatabase();
   const kind = fileKind(name);
   const input = new File(uri);
   if (!input.exists || !input.size)
@@ -27,7 +28,7 @@ export async function importFile(
     );
   const handle = input.open(FileMode.ReadOnly);
   try {
-    if (!matchesHeader(name, handle.readBytes(Math.min(12, input.size))))
+    if (!matchesHeader(name, await handle.readBytes(Math.min(12, input.size))))
       throw new Error("The file contents do not match a supported format.");
   } finally {
     handle.close();
@@ -37,7 +38,7 @@ export async function importFile(
   const id = Crypto.randomUUID();
   const extension = name.toLowerCase().split(".").pop();
   const folder =
-    source === "camera"
+    source === "camera" || source === "scan"
       ? "Scans"
       : source === "compressed"
         ? "Compressed"
@@ -58,23 +59,23 @@ export async function importFile(
       size: output.size,
       createdAt: now,
       updatedAt: now,
-      pageCount: kind === "image" ? 1 : null,
+      pageCount: kind === "image" ? 1 : options.pdfPageCount ?? null,
       source,
       trashedAt: null,
     };
-    await connection.runAsync(
-      "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      id,
-      document.name,
-      kind,
-      path,
-      document.size,
-      now,
-      now,
-      document.pageCount,
-      source,
-      null,
-    );
+    await transaction(async (tx) => {
+      if (options.draftId) {
+        const committed = await tx.runAsync(
+          "UPDATE drafts SET exportedDocumentId=? WHERE id=? AND exportedDocumentId IS NULL",
+          id, options.draftId,
+        );
+        if (!committed.changes) throw new Error("This draft has already been saved or removed.");
+      }
+      await tx.runAsync(
+        "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id, document.name, kind, path, document.size, now, now, document.pageCount, source, null,
+      );
+    });
     return document;
   } catch (error) {
     if (output.exists) output.delete();

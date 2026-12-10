@@ -10,11 +10,42 @@ data class DetectedPage(
   val perspective: Double, val fullyVisible: Boolean
 )
 
+class PageSignature(private val detail: ByteArray) {
+  fun differsFrom(other: PageSignature): Boolean {
+    // Small shifts account for a slightly different estimate of the same edges.
+    for (dy in -1..1) for (dx in -1..1) {
+      var common = 0
+      var total = 0
+      for (y in 2 until HEIGHT - 2) for (x in 2 until WIDTH - 2) {
+        val a = detail[y * WIDTH + x].toInt()
+        val b = other.detail[(y + dy) * WIDTH + x + dx].toInt()
+        common += min(a, b)
+        total += max(a, b)
+      }
+      if (total == 0 || common.toDouble() / total >= .44) return false
+    }
+    return true
+  }
+
+  companion object {
+    const val WIDTH = 32
+    const val HEIGHT = 40
+  }
+}
+
 /** Owns reusable native buffers. Call only on a single analysis executor. */
 class DocumentDetector : AutoCloseable {
   private val small = Mat(); private val smooth = Mat(); private val edges = Mat()
   private val closed = Mat(); private val hierarchy = Mat(); private val mask = Mat()
   private val lap = Mat(); private val clipped = Mat()
+  private val signatureImage = Mat(); private val signatureBackground = Mat()
+  private val signatureSize = Size(PageSignature.WIDTH.toDouble(), PageSignature.HEIGHT.toDouble())
+  private val signatureCorners = MatOfPoint2f(
+    Point(0.0, 0.0), Point(signatureSize.width - 1, 0.0),
+    Point(signatureSize.width - 1, signatureSize.height - 1), Point(0.0, signatureSize.height - 1)
+  )
+  private val signaturePixels = ByteArray(PageSignature.WIDTH * PageSignature.HEIGHT)
+  private val backgroundPixels = ByteArray(signaturePixels.size)
   private var edgePixels=ByteArray(0)
   private val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
 
@@ -98,7 +129,37 @@ class DocumentDetector : AutoCloseable {
     return DetectedPage(p,bestScore,area(p),variance,brightness,glare,geometry(p.map{Point(it.x*w,it.y*h)}),p.all { it.x in .018.. .982 && it.y in .018.. .982 })
   }
 
-  override fun close() { listOf(small,smooth,edges,closed,hierarchy,mask,lap,clipped,kernel).forEach { it.release() } }
+  /** Compare the page's interior after undoing perspective and local exposure changes. */
+  fun signature(corners: List<Point>): PageSignature? {
+    val source = MatOfPoint2f(*corners.map { Point(it.x * small.cols(), it.y * small.rows()) }.toTypedArray())
+    try {
+      val transform = Imgproc.getPerspectiveTransform(source, signatureCorners)
+      try {
+        Imgproc.warpPerspective(small, signatureImage, transform, signatureSize)
+      } finally {
+        transform.release()
+      }
+    } finally {
+      source.release()
+    }
+    Imgproc.GaussianBlur(signatureImage, signatureBackground, Size(5.0, 5.0), 0.0)
+    signatureImage.get(0, 0, signaturePixels)
+    signatureBackground.get(0, 0, backgroundPixels)
+    val detail = ByteArray(signaturePixels.size)
+    var populated = 0
+    for (y in 2 until PageSignature.HEIGHT - 2) for (x in 2 until PageSignature.WIDTH - 2) {
+      val i = y * PageSignature.WIDTH + x
+      val darkness = (backgroundPixels[i].toInt() and 255) - (signaturePixels[i].toInt() and 255)
+      detail[i] = (darkness - 4).coerceIn(0, 32).toByte()
+      if (darkness >= 9) populated++
+    }
+    return if (populated >= 20) PageSignature(detail) else null
+  }
+
+  override fun close() {
+    listOf(small, smooth, edges, closed, hierarchy, mask, lap, clipped, kernel,
+      signatureImage, signatureBackground, signatureCorners).forEach { it.release() }
+  }
   companion object {
     fun distance(a: Point,b: Point) = hypot(a.x-b.x,a.y-b.y)
     fun displacement(a: List<Point>,b: List<Point>) = a.indices.maxOf { distance(a[it],b[it]) }

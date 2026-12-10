@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   Alert,
   BackHandler,
   FlatList,
@@ -13,14 +14,18 @@ import { router } from "expo-router";
 import {
   Button,
   Card,
+  EmptyState,
   Header,
   Icon,
   IconButton,
   Label,
   Screen,
+  SearchBar,
+  SegmentedControl,
 } from "../../components/ui";
 import { useTheme } from "../../theme/provider";
 import { useDocuments } from "../documents/provider";
+import { DocumentRow } from "../documents/DocumentCard";
 import type { LocalDocument } from "../../types/document";
 import { engineRequirement, hasEngine } from "../../services/engine";
 import { useAds } from "../ads/provider";
@@ -33,9 +38,12 @@ import { PREMIUM_FEATURES, describeTimeLeft, type PremiumFeature } from "../ads/
 // draw a second status bar at the bottom of the modal. Rendering the picker as
 // an overlay inside the app's own window avoids both problems: it reuses the
 // same insets and system bars as every other screen.
-const PickerContext = React.createContext<
-  ((onSelect: (document: LocalDocument) => void) => void) | null
->(null);
+type PickRequest = {
+  title: string;
+  onSelect: (document: LocalDocument) => void;
+  restoreFocus: () => void;
+};
+const PickerContext = React.createContext<((request: PickRequest) => void) | null>(null);
 
 export function WorkspaceScreen({
   title,
@@ -54,11 +62,12 @@ export function WorkspaceScreen({
 }>) {
   const ads = useAds();
   const gated = !!premium && ads.gateFor(premium);
-  const [pick, setPick] = useState<{
-    onSelect: (document: LocalDocument) => void;
-  } | null>(null);
+  const [pick, setPick] = useState<PickRequest | null>(null);
   const { colors } = useTheme();
-  const { documents } = useDocuments();
+  const closePicker = useCallback(() => {
+    setPick(null);
+    if (pick) requestAnimationFrame(pick.restoreFocus);
+  }, [pick]);
   // The overlay is a screen of its own as far as the user is concerned, so the
   // Android back gesture must close it rather than leave the workflow.
   useEffect(() => {
@@ -66,18 +75,16 @@ export function WorkspaceScreen({
     const subscription = BackHandler.addEventListener(
       "hardwareBackPress",
       () => {
-        setPick(null);
+        closePicker();
         return true;
       },
     );
     return () => subscription.remove();
-  }, [pick]);
+  }, [pick, closePicker]);
   return (
-    <PickerContext.Provider
-      value={(onSelect) => setPick({ onSelect })}
-    >
+    <PickerContext.Provider value={setPick}>
       <View style={{ flex: 1, backgroundColor: colors.background }}>
-        <Screen scroll={scroll}>
+        <Screen scroll={scroll} hideFromAccessibility={!!pick}>
           <Header
             title={title}
             subtitle={subtitle}
@@ -112,51 +119,52 @@ export function WorkspaceScreen({
           </View>
         </Screen>
         {pick && (
-          <View
-            style={[
-              StyleSheet.absoluteFill,
-              { backgroundColor: colors.background },
-            ]}
-          >
-            <SafeAreaView
-              style={{ flex: 1, padding: 20 }}
-              edges={["top", "bottom", "left", "right"]}
-            >
-              <Header
-                title="Choose a document"
-                action={
-                  <IconButton
-                    name="close-outline"
-                    label="Close picker"
-                    onPress={() => setPick(null)}
-                  />
-                }
-              />
-              <FlatList
-                data={documents.filter((d) => !d.trashedAt)}
-                keyExtractor={(d) => d.id}
-                ListEmptyComponent={
-                  <Label>Import or scan a document first.</Label>
-                }
-                renderItem={({ item }) => (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      pick.onSelect(item);
-                      setPick(null);
-                    }}
-                  >
-                    <Card style={{ marginBottom: 10 }}>
-                      <Label>{item.name}</Label>
-                    </Card>
-                  </Pressable>
-                )}
-              />
-            </SafeAreaView>
-          </View>
+          <PickerOverlay title={pick.title} onClose={closePicker} onSelect={(document) => { closePicker(); pick.onSelect(document); }} />
         )}
       </View>
     </PickerContext.Provider>
+  );
+}
+
+function PickerOverlay({ title, onClose, onSelect }: { title: string; onClose: () => void; onSelect: (document: LocalDocument) => void }) {
+  const { colors } = useTheme();
+  const { documents, folderOf } = useDocuments();
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<"all" | LocalDocument["kind"]>("all");
+  const searchInput = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const search = query.trim().toLowerCase();
+  const matching = documents.filter((document) =>
+    !document.trashedAt && (kind === "all" || document.kind === kind) &&
+    `${document.name} ${folderOf[document.id] ?? ""}`.toLowerCase().includes(search),
+  );
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      if (searchInput.current) AccessibilityInfo.sendAccessibilityEvent(searchInput.current, "focus");
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <View accessibilityViewIsModal style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+      <SafeAreaView style={{ flex: 1, padding: 20 }} edges={["top", "bottom", "left", "right"]}>
+        <Header title={title} action={<IconButton name="close-outline" label="Close picker" onPress={onClose} />} />
+        <View style={{ gap: 12, marginBottom: 12 }}>
+          <SearchBar value={query} onChangeText={setQuery} placeholder="Search names and folders" inputRef={searchInput} />
+          <SegmentedControl
+            label="File type"
+            value={kind}
+            options={[{ value: "all", title: "All" }, { value: "pdf", title: "PDFs" }, { value: "image", title: "Images" }]}
+            onChange={setKind}
+          />
+        </View>
+        <FlatList
+          data={matching}
+          keyboardShouldPersistTaps="handled"
+          keyExtractor={(document) => document.id}
+          ListEmptyComponent={<EmptyState title={search || kind !== "all" ? "No matching files" : "No documents yet"} description={search || kind !== "all" ? "Try another search or file type." : "Scan or import a document from Home."} />}
+          renderItem={({ item }) => <DocumentRow document={item} folder={folderOf[item.id] || undefined} onOpen={() => onSelect(item)} />}
+        />
+      </SafeAreaView>
+    </View>
   );
 }
 // Shown in place of a premium tool until a rewarded video has been watched.
@@ -324,11 +332,19 @@ export function DocumentPicker({
   onSelect: (document: LocalDocument) => void;
 }) {
   const open = React.useContext(PickerContext);
+  const button = useRef<React.ComponentRef<typeof Pressable>>(null);
   return (
     <Button
       secondary
+      buttonRef={button}
       title={value ? `${title}: ${value.name}` : title}
-      onPress={() => open?.(onSelect)}
+      onPress={() => open?.({
+        title,
+        onSelect,
+        restoreFocus: () => {
+          if (button.current) AccessibilityInfo.sendAccessibilityEvent(button.current, "focus");
+        },
+      })}
     />
   );
 }

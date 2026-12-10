@@ -45,6 +45,7 @@ class ScanDocEngineModule : Module() {
             "detect" -> images.detect(args.getString("uri"))
             "quality" -> images.quality(args.getString("uri"))
             "edit" -> images.edit(args)
+            "editPreviews" -> images.editPreviews(args, ::checkpoint)
             "book" -> images.book(args)
             "compare" -> images.compare(args)
             "ocr" -> {

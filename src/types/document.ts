@@ -8,6 +8,6 @@ export interface LocalDocument {
   createdAt: number;
   updatedAt: number;
   pageCount: number | null;
-  source: "import" | "camera" | "compressed";
+  source: "import" | "camera" | "scan" | "compressed";
   trashedAt: number | null;
 }

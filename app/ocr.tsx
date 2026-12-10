@@ -234,7 +234,7 @@ export default function Ocr() {
                   .replace(/[^\w.-]+/g, "_")
                   .slice(0, 60) || "Text";
               const file = new File(dir, `${base}_${Crypto.randomUUID().slice(0, 6)}.txt`);
-              file.write(text);
+              await file.write(text);
               beginSystemFlow();
               await Sharing.shareAsync(file.uri, { mimeType: "text/plain" });
             })

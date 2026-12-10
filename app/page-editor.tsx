@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, Image, Pressable, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, BackHandler, Image, Pressable, ScrollView, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
-import { File } from "expo-file-system";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { Button, Card, Icon, Label, type IconName } from "../src/components/ui";
 import { CropEditor } from "../src/features/crop/CropEditor";
+import { EnhanceEditor, useRotatedPage } from "../src/features/crop/EnhanceEditor";
 import {
   defaultCorners,
   isValidQuad,
@@ -21,6 +20,7 @@ import {
 } from "../src/features/workflows/components";
 import {
   getDraft,
+  getPagePreparation,
   listPages,
   pageUri,
   replacePage,
@@ -28,6 +28,16 @@ import {
   preservePageOriginal,
   type DraftPage,
 } from "../src/services/workspace";
+import {
+  defaultPageEdit,
+  getPageEdit,
+  rotatePageEdit,
+  samePageEdit,
+  savePageEdits,
+  undoPageEdits,
+  type PageEditRecipe,
+  type PageEditUndo,
+} from "../src/services/pageEdits";
 import { splitPage } from "../src/services/splitPage";
 import {
   hasEngine,
@@ -40,64 +50,8 @@ import { validCorners } from "../src/features/workflows/logic.mjs";
 type Box = [number, number, number, number];
 // One nudge of the fine-adjust controls, as a fraction of the image.
 const STEP = 0.004;
-// Enhancement presets, applied by the engine (Images.applyFilter). "auto" is
-// the default because it helps almost every photo without changing its look;
-// the others are for a particular kind of page.
-type Filter = "none" | "auto" | "color" | "gray" | "bw" | "light";
-const FILTERS: { id: Filter; title: string; icon: IconName }[] = [
-  { id: "none", title: "Original", icon: "image-outline" },
-  { id: "auto", title: "Auto", icon: "sparkles-outline" },
-  { id: "color", title: "Magic colour", icon: "color-palette-outline" },
-  { id: "gray", title: "Grayscale", icon: "contrast-outline" },
-  { id: "bw", title: "Black & white", icon: "document-text-outline" },
-  { id: "light", title: "Brighten", icon: "sunny-outline" },
-];
-function FilterChips({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: Filter;
-  onChange: (value: Filter) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <View
-      accessibilityRole="radiogroup"
-      style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "center" }}
-    >
-      {FILTERS.map((item) => {
-        const selected = item.id === value;
-        return (
-          <Pressable
-            key={item.id}
-            accessibilityRole="radio"
-            accessibilityState={{ selected, disabled: !!disabled }}
-            disabled={disabled}
-            onPress={() => onChange(item.id)}
-            style={({ pressed }) => ({
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 12,
-              minHeight: 38,
-              borderRadius: 19,
-              borderWidth: 1,
-              borderColor: selected ? "#17D7FF" : "#26364C",
-              backgroundColor: selected ? "#17D7FF22" : "#101C2E",
-              opacity: disabled ? 0.5 : pressed ? 0.7 : 1,
-            })}
-          >
-            <Icon name={item.icon} size={15} color={selected ? "#17D7FF" : "#C5D3E5"} />
-            <Label style={{ color: selected ? "#17D7FF" : "#C5D3E5", fontSize: 12, lineHeight: 16 }}>
-              {item.title}
-            </Label>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
+const stageBackground = "#061A40";
+const stageMuted = "#C9D8EE";
 // Compact control for the dark crop stage, where themed buttons would not read.
 function StageAction({
   icon,
@@ -137,19 +91,23 @@ function StageAction({
   );
 }
 export default function PageEditor() {
-  const { draftId, pageId, detectedCorners } = useLocalSearchParams<{
+  const { draftId, pageId, detectedCorners, stage } = useLocalSearchParams<{
     draftId: string;
     pageId: string;
     detectedCorners?: string;
+    stage?: "crop" | "enhance";
   }>();
   const [page, setPage] = useState<DraftPage>();
-  const [uri, setUri] = useState("");
+  const [pages, setPages] = useState<DraftPage[]>([]);
+  const [basePath, setBasePath] = useState("");
   const [original, setOriginal] = useState<string>();
-  const [ratio, setRatio] = useState(0.75);
-  const [sized, setSized] = useState(false);
+  const [size, setSize] = useState<{ uri: string; ratio?: number }>();
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadError, setLoadError] = useState(false);
   const [width, setWidth] = useState(300);
-  const [mode, setMode] = useState<"crop" | "redact" | "book">("crop");
-  const [corners, setCorners] = useState(defaultCorners());
+  const [mode, setMode] = useState<"crop" | "enhance" | "tools" | "redact" | "book">("crop");
+  const [recipe, setRecipe] = useState(defaultPageEdit);
+  const [initialRecipe, setInitialRecipe] = useState(defaultPageEdit);
   const [corner, setCorner] = useState(0);
   const [fine, setFine] = useState(false);
   const [boxes, setBoxes] = useState<Box[]>([]);
@@ -159,53 +117,99 @@ export default function PageEditor() {
   const [curve, setCurve] = useState("0");
   const [rtl, setRtl] = useState(false);
   const [previews, setPreviews] = useState<string[]>([]);
-  const [filter, setFilter] = useState<Filter>("auto");
+  // Which pages "Save" writes the enhancement to. The crop always stays per page.
+  const [scope, setScope] = useState<"page" | "selected" | "all">("page");
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [saveNotice, setSaveNotice] = useState("");
+  const [undo, setUndo] = useState<PageEditUndo[]>([]);
   const cleanPreview = useRef<(() => void) | null>(null);
   const task = useTask();
   const { refresh } = useDocuments();
+  const uri = page ? pageUri(page) : "";
+  const inputUri = page && basePath ? pageUri({ ...page, path: basePath }) : undefined;
+  const rotated = useRotatedPage(mode === "crop" ? inputUri : undefined, recipe.rotation);
+  const displayUri = mode === "crop" ? rotated.uri : uri;
+  const ratio = size?.uri === displayUri ? size?.ratio : undefined;
+  const dirty = !samePageEdit(recipe, initialRecipe);
+
   useEffect(() => {
     let mounted = true;
-    void Promise.all([listPages(draftId), getDraft(draftId)])
-      .then(([pages, draft]) => {
-        const found = pages.find((p) => p.id === pageId);
-        if (!mounted || !found) return;
-        setPage(found);
-        void originalPageUri(found).then(value => { if(mounted) setOriginal(value); });
-        try { const points = JSON.parse(detectedCorners || "null"); if(Array.isArray(points) && validCorners(points)) setCorners(points); } catch {}
-        setUri(pageUri(found));
-        if (draft?.preset === "book") setMode("book");
-      })
-      .catch(() =>
-        Alert.alert(
-          "Could not open page",
-          "Return to your draft and try again.",
-        ),
-      );
+    setLoadError(false);
+    void (async () => {
+      const [all, draft, saved, preparation] = await Promise.all([
+        listPages(draftId), getDraft(draftId), getPageEdit(pageId), getPagePreparation(pageId),
+      ]);
+      const found = all.find((item) => item.id === pageId);
+      if (!found) throw new Error("Page unavailable");
+      const source = await originalPageUri(found);
+      if (!mounted) return;
+      let suggested = preparation?.suggestedCorners;
+      if (!suggested && detectedCorners) {
+        try {
+          const corners = JSON.parse(detectedCorners);
+          if (Array.isArray(corners) && validCorners(corners)) suggested = corners;
+        } catch {}
+      }
+      let nextRecipe = saved?.recipe ?? defaultPageEdit(suggested);
+      // An enhancement shared from another page is saved with the full-page
+      // crop. Until this page's crop has been checked, keep offering the edges
+      // that were found for it.
+      const full = defaultCorners();
+      if (
+        saved && suggested && preparation?.needsCropReview && nextRecipe.rotation === 0 &&
+        nextRecipe.corners.every((value, index) => value === full[index])
+      ) nextRecipe = { ...nextRecipe, corners: suggested };
+      setPage(found);
+      setPages(all);
+      setBasePath(saved?.basePath ?? found.path);
+      setOriginal(source);
+      setRecipe(nextRecipe);
+      setInitialRecipe(nextRecipe);
+      setMode(stage ?? (draft?.preset === "book" && !saved ? "book" : "crop"));
+      setScope("page");
+      setChosen([]);
+      setSaveNotice("");
+      setUndo([]);
+    })().catch(() => { if (mounted) setLoadError(true); });
     return () => {
       mounted = false;
       cleanPreview.current?.();
     };
-  }, [draftId, pageId]);
-  // The crop maps normalized corners onto the real photo, so it must not be
-  // shown until the true aspect ratio is known: a guessed ratio would crop
-  // somewhere other than where the user aimed.
+  }, [detectedCorners, draftId, loadAttempt, pageId, stage]);
+
   useEffect(() => {
-    if (!uri) return;
+    if (!displayUri) return;
     let mounted = true;
-    setSized(false);
     Image.getSize(
-      uri,
+      displayUri,
       (w, h) => {
-        if (!mounted || w <= 0 || h <= 0) return;
-        setRatio(w / h);
-        setSized(true);
+        if (mounted) setSize({ uri: displayUri, ratio: w > 0 && h > 0 ? w / h : undefined });
       },
-      () => {},
+      () => { if (mounted) setSize({ uri: displayUri }); },
     );
-    return () => {
-      mounted = false;
-    };
-  }, [uri]);
+    return () => { mounted = false; };
+  }, [displayUri, loadAttempt]);
+
+  const reviewPages = useCallback(() => {
+    router.dismissTo({ pathname: "/draft/[id]", params: { id: draftId } });
+  }, [draftId]);
+
+  const exitOrReturn = useCallback(() => {
+    if (task.busy) return;
+    if (mode === "enhance" && !saveNotice) { setMode("crop"); return; }
+    if (mode === "tools" || mode === "book" || mode === "redact") { setMode("crop"); setBoxes([]); setStart(undefined); return; }
+    if (!dirty) { reviewPages(); return; }
+    Alert.alert("Discard unsaved edits?", "The last saved version of this page will stay in your draft.", [
+      { text: "Keep editing", style: "cancel" },
+      { text: "Discard edits", style: "destructive", onPress: reviewPages },
+    ]);
+  }, [dirty, mode, reviewPages, saveNotice, task.busy]);
+
+  useFocusEffect(useCallback(() => {
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => { exitOrReturn(); return true; });
+    return () => listener.remove();
+  }, [exitOrReturn]));
+
   async function checkQuality(signal: AbortSignal) {
     const result = await runEngine("quality", { uri }, { signal });
     try {
@@ -221,7 +225,7 @@ export default function PageEditor() {
     }
   }
   function tap(x: number, y: number) {
-    if (task.busy) return;
+    if (task.busy || !ratio) return;
     const nx = Math.max(0, Math.min(1, x / width));
     const ny = Math.max(0, Math.min(1, y / (width / ratio)));
     if (mode === "redact") {
@@ -238,70 +242,133 @@ export default function PageEditor() {
       }
     }
   }
-  // Saves the crop (and redactions) with the chosen preset, or with none.
-  function edit(withFilter = false) {
-    if (!page) return;
-    if (mode === "crop" && !validCorners(corners)) {
-      Alert.alert(
-        "Adjust the corners",
-        "Keep the corners clockwise without crossing edges.",
-      );
-      return;
-    }
-    void task.run(async (signal) => {
-      await preservePageOriginal(page);
-      const result = await runEngine(
-        "edit",
-        {
-          uri,
-          corners: mode === "crop" ? corners : undefined,
-          redactions: mode === "redact" ? boxes : undefined,
-          filter: withFilter ? filter : "none",
+  function updatePages(changed: DraftPage[]) {
+    const next = changed.find((item) => item.id === pageId);
+    if (next) setPage(next);
+    const byId = new Map(changed.map((item) => [item.id, item]));
+    setPages((current) => current.map((item) => byId.get(item.id) ?? item));
+    return next;
+  }
+
+  function saveEdits() {
+    if (!page || !validCorners(recipe.corners)) return;
+    void task.run(async (signal, progress) => {
+      const affected = scope === "all" ? pages
+        : scope === "selected" ? pages.filter((item) => item.id === pageId || chosen.includes(item.id))
+          : [page];
+      const snapshot = await Promise.all(affected.map(async (item) => ({
+        page: item,
+        previous: await getPageEdit(item.id),
+        preparation: await getPagePreparation(item.id),
+      })));
+      const targets = snapshot.map(({ page: item, previous }) => ({
+        page: item,
+        keepPreparation: item.id !== pageId,
+        edit: {
+          basePath: previous?.basePath ?? item.path,
+          recipe: item.id === pageId ? recipe : {
+            ...previous?.recipe ?? defaultPageEdit(),
+            filter: recipe.filter,
+            strength: recipe.strength,
+            brightness: recipe.brightness,
+            contrast: recipe.contrast,
+          },
         },
-        { signal },
-      );
-      try {
-        if (signal.aborted) throw new Error("Cancelled");
-        await replacePage(page, result.uri!);
-        const next = (await listPages(draftId)).find((p) => p.id === pageId)!;
-        setPage(next);
-        setUri(pageUri(next));
-        setCorners([0, 0, 1, 0, 1, 1, 0, 1]);
-        setBoxes([]);
-        setStart(undefined);
-        // The page is safe; the two things people do next are offered
-        // directly instead of leaving them to find the buttons below.
-        const count = (await listPages(draftId)).length;
-        Alert.alert(
-          "Page saved",
-          `${count} ${count === 1 ? "page" : "pages"} in this scan.`,
-          [
-            { text: "Keep editing", style: "cancel" },
-            {
-              text: "Add another page",
-              onPress: () => router.replace({ pathname: "/scanner", params: { draftId } }),
-            },
-            {
-              text: "Done",
-              onPress: () => router.replace({ pathname: "/draft/[id]", params: { id: draftId } }),
-            },
-          ],
-        );
-      } finally {
-        result.clean();
-      }
+      }));
+      const changed = await savePageEdits(targets, signal, progress);
+      updatePages(changed);
+      setInitialRecipe(recipe);
+      setSaveNotice(changed.length === 1 ? "Page saved" : `Enhancement saved to ${changed.length} pages`);
+      setUndo(changed.map((updated, index) => ({
+        page: updated,
+        previous: snapshot[index].previous,
+        preparation: snapshot[index].preparation,
+        basePath: targets[index].edit.basePath,
+      })));
+      setScope("page");
+      setChosen([]);
+      setOriginal(await originalPageUri(page).catch(() => undefined));
     });
   }
-  // Detection runs on the saved photo, not on a preview, so the corners it
-  // returns line up exactly with what the crop will use.
+
+  function undoSave() {
+    if (!undo.length) return;
+    void task.run(async (signal, progress) => {
+      const restored = await undoPageEdits(undo, signal, progress);
+      const next = updatePages(restored);
+      const previous = undo.find((item) => item.page.id === pageId)?.previous;
+      if (next) {
+        const priorRecipe = previous?.recipe ?? defaultPageEdit();
+        setBasePath(previous?.basePath ?? next.path);
+        setRecipe(priorRecipe);
+        setInitialRecipe(priorRecipe);
+      }
+      setUndo([]);
+      setSaveNotice("Edits undone");
+    });
+  }
+
+  async function reloadUneditedPage() {
+    const next = (await listPages(draftId)).find((item) => item.id === pageId);
+    if (!next) return;
+    const clean = defaultPageEdit();
+    updatePages([next]);
+    setBasePath(next.path);
+    setRecipe(clean);
+    setInitialRecipe(clean);
+    setUndo([]);
+    setSaveNotice("");
+    setIssues([]);
+    setOriginal(await originalPageUri(next).catch(() => undefined));
+  }
+
+  function applyRedactions() {
+    if (!page || !boxes.length) return;
+    void task.run(async (signal, progress) => {
+      progress("Applying redactions…");
+      const result = await runEngine("edit", { uri, redactions: boxes }, { signal });
+      try {
+        if (signal.aborted) throw new Error("Cancelled");
+        await preservePageOriginal(page);
+        await replacePage(page, result.uri!);
+        await reloadUneditedPage();
+        setBoxes([]);
+        setStart(undefined);
+        setMode("tools");
+      } finally { result.clean(); }
+    });
+  }
+
+  function restoreOriginal() {
+    if (!page || !original || original === uri) return;
+    Alert.alert("Restore the original photo?", "This removes the saved crop, enhancements and any redactions from this draft page.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Restore photo", style: "destructive", onPress: () => void task.run(async () => {
+        await replacePage(page, original);
+        await reloadUneditedPage();
+        setMode("crop");
+      }) },
+    ]);
+  }
+
+  function openTools() {
+    if (!dirty) { setMode("tools"); return; }
+    Alert.alert("Finish editing this page?", "Save your crop and enhancement before using another tool, or discard the pending edits.", [
+      { text: "Keep editing", style: "cancel" },
+      { text: "Discard edits", style: "destructive", onPress: () => { setRecipe(initialRecipe); setMode("tools"); } },
+    ]);
+  }
+
   function autoDetect() {
-    void task.run(async (signal) => {
-      const result = await runEngine("detect", { uri }, { signal });
+    if (!displayUri) return;
+    void task.run(async (signal, progress) => {
+      progress("Finding page edges…");
+      const result = await runEngine("detect", { uri: displayUri }, { signal });
       try {
         const found = result.corners;
         const ordered =
           found && found.length === 8 ? orderCorners(found) : undefined;
-        if (ordered && isValidQuad(ordered)) setCorners(ordered);
+        if (ordered && isValidQuad(ordered)) setRecipe((current) => ({ ...current, corners: ordered }));
         else
           Alert.alert(
             "No page edges found",
@@ -312,44 +379,120 @@ export default function PageEditor() {
       }
     });
   }
-  async function rotate(degrees: number) {
-    if (!page) return;
-    await task.run(async () => {
-      const context = ImageManipulator.manipulate(uri);
-      context.rotate(degrees);
-      const image = await context.renderAsync();
-      let output: { uri: string } | undefined;
-      try {
-        output = await image.saveAsync({
-          format: SaveFormat.JPEG,
-          compress: 0.95,
-        });
-        await preservePageOriginal(page);
-        await replacePage(page, output.uri);
-        const next = (await listPages(draftId)).find((p) => p.id === pageId)!;
-        setPage(next);
-        setUri(pageUri(next));
-        setCorners(defaultCorners());
-      } finally {
-        image.release();
-        context.release();
-        try {
-          const temporary = output && new File(output.uri);
-          if (temporary?.exists) temporary.delete();
-        } catch {}
-      }
-    });
-  }
-  // Keyboard- and screen-reader-friendly alternative to dragging.
   function nudge(dx: number, dy: number) {
-    setCorners((old) => {
-      const next = moveCorner(old, corner, dx, dy);
-      return isValidQuad(next) ? next : old;
+    setRecipe((current) => {
+      const next = moveCorner(current.corners, corner, dx, dy);
+      return isValidQuad(next) ? { ...current, corners: next } : current;
     });
   }
-  if (uri && mode === "crop")
+  if (!page || loadError)
     return (
-      <View style={{ flex: 1, backgroundColor: "#061A40" }}>
+      <WorkspaceScreen title="Edit page">
+        <Label>{loadError ? "Could not open this page." : "Opening your page…"}</Label>
+        {loadError && <Button title="Retry" onPress={() => setLoadAttempt((attempt) => attempt + 1)} />}
+        <Button title="Review pages" secondary onPress={reviewPages} />
+      </WorkspaceScreen>
+    );
+
+  const pageNumber = pages.findIndex((item) => item.id === pageId) + 1;
+  const pageCount = `Page ${pageNumber} of ${pages.length}`;
+
+  if (mode === "enhance" && inputUri) {
+    const finished = Boolean(saveNotice) && !dirty && scope === "page";
+    const shared = scope === "all" ? pages.length : scope === "selected" ? chosen.length + 1 : 1;
+    return (
+      <View style={{ flex: 1, backgroundColor: stageBackground }}>
+        <StatusBar style="light" />
+        <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "left", "right"]}>
+          <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8 }}>
+            <View style={{ width: 68 }}><StageAction icon="crop-outline" label="Crop" disabled={task.busy} onPress={() => setMode("crop")} /></View>
+            <View style={{ flex: 1, alignItems: "center" }}>
+              <Label accessibilityRole="header" style={{ color: "#FFFFFF", fontWeight: "700" }}>Enhance</Label>
+              <Label style={{ color: stageMuted, fontSize: 12 }}>{pageCount}</Label>
+            </View>
+            <View style={{ width: 68 }}><StageAction icon="ellipsis-horizontal" label="More" disabled={task.busy} onPress={openTools} /></View>
+          </View>
+          <EnhanceEditor uri={inputUri} recipe={recipe} disabled={task.busy} onChange={(enhancement) => setRecipe((current) => ({ ...current, ...enhancement }))} />
+          <View style={{ paddingHorizontal: 16, gap: 8, paddingBottom: 6 }}>
+            {task.busy && (
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                <Label accessibilityLiveRegion="polite" style={{ flex: 1, color: stageMuted }}>{task.progress}</Label>
+                <Button title="Cancel" secondary onPress={task.cancel} />
+              </View>
+            )}
+            {finished && !task.busy ? (
+              <>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                  <Label accessibilityLiveRegion="polite" style={{ flex: 1, color: "#7AF2C7", fontWeight: "600" }}>{saveNotice}</Label>
+                  {undo.length > 0 && <Button title="Undo" secondary onPress={undoSave} />}
+                </View>
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <View style={{ flex: 1 }}><Button title="Add page" icon="camera-outline" secondary onPress={() => router.replace({ pathname: "/scanner", params: { draftId } })} /></View>
+                  <View style={{ flex: 1 }}><Button title="Review pages" onPress={reviewPages} /></View>
+                </View>
+              </>
+            ) : (
+              <>
+                {pages.length > 1 && (
+                  <View style={{ gap: 6 }}>
+                    <View accessibilityRole="radiogroup" accessibilityLabel="Apply enhancement to" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Label style={{ color: stageMuted, fontSize: 13 }}>Apply to</Label>
+                      {([
+                        ["page", "This page", "this page only"],
+                        ["selected", "Choose pages", "pages you choose"],
+                        ["all", `All ${pages.length}`, `all ${pages.length} pages`],
+                      ] as const).map(([value, title, spoken]) => (
+                        <Pressable
+                          key={value} accessibilityRole="radio" accessibilityLabel={`Apply enhancement to ${spoken}`}
+                          accessibilityState={{ checked: scope === value, disabled: task.busy }} disabled={task.busy}
+                          onPress={() => setScope(value)}
+                          style={{
+                            flex: 1, minHeight: 44, paddingHorizontal: 6, borderRadius: 10, borderWidth: 1,
+                            alignItems: "center", justifyContent: "center",
+                            borderColor: scope === value ? "#6BE3FF" : "#34507E",
+                            backgroundColor: scope === value ? "#12356F" : "transparent",
+                          }}>
+                          <Label numberOfLines={1} style={{ color: scope === value ? "#FFFFFF" : stageMuted, fontSize: 13, fontWeight: scope === value ? "700" : "400" }}>{title}</Label>
+                        </Pressable>
+                      ))}
+                    </View>
+                    {scope === "selected" && (
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                        {pages.map((item, index) => {
+                          const current = item.id === pageId;
+                          const checked = current || chosen.includes(item.id);
+                          return (
+                            <Pressable
+                              key={item.id} accessibilityRole="checkbox"
+                              accessibilityLabel={current ? `Page ${index + 1}, this page` : `Page ${index + 1}`}
+                              accessibilityState={{ checked, disabled: current || task.busy }} disabled={current || task.busy}
+                              onPress={() => setChosen((old) => checked ? old.filter((id) => id !== item.id) : [...old, item.id])}
+                              style={{
+                                minWidth: 44, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1,
+                                alignItems: "center", justifyContent: "center",
+                                borderColor: checked ? "#6BE3FF" : "#34507E",
+                                backgroundColor: checked ? "#12356F" : "transparent",
+                              }}>
+                              <Label style={{ color: checked ? "#FFFFFF" : stageMuted, fontWeight: checked ? "700" : "400" }}>{index + 1}</Label>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                    )}
+                  </View>
+                )}
+                <Button title={shared > 1 ? `Save enhancement to ${shared} pages` : "Save page"} onPress={saveEdits} disabled={task.busy || !hasEngine} />
+              </>
+            )}
+          </View>
+        </SafeAreaView>
+      </View>
+    );
+  }
+
+  if (mode === "crop")
+    return (
+      <View style={{ flex: 1, backgroundColor: stageBackground }}>
         <StatusBar style="light" />
         <SafeAreaView
           style={{ flex: 1 }}
@@ -367,49 +510,40 @@ export default function PageEditor() {
                 icon="close-outline"
                 label="Back"
                 disabled={task.busy}
-                onPress={() =>
-                  router.replace({
-                    pathname: "/draft/[id]",
-                    params: { id: draftId },
-                  })
-                }
+                onPress={exitOrReturn}
               />
             </View>
-            <Label
-              accessibilityRole="header"
-              style={{
-                flex: 1,
-                textAlign: "center",
-                color: "#FFFFFF",
-                fontWeight: "600",
-              }}
-            >
-              Adjust crop
-            </Label>
+            <View style={{ flex: 1, alignItems: "center" }}>
+              <Label accessibilityRole="header" style={{ color: "#FFFFFF", fontWeight: "700" }}>Crop</Label>
+              <Label style={{ color: stageMuted, fontSize: 12 }}>{pageCount}</Label>
+            </View>
             <View style={{ width: 68 }}>
               <StageAction
-                icon="scan-outline"
-                label="Auto"
-                disabled={task.busy || !hasEngine}
-                onPress={autoDetect}
+                icon="ellipsis-horizontal"
+                label="More"
+                disabled={task.busy}
+                onPress={openTools}
               />
             </View>
           </View>
-          {sized ? (
+          {ratio && displayUri && !rotated.pending && !rotated.failed ? (
             <CropEditor
-              uri={uri}
+              uri={displayUri}
               ratio={ratio}
-              corners={corners}
-              onChange={setCorners}
+              corners={recipe.corners}
+              onChange={(corners) => setRecipe((current) => ({ ...current, corners }))}
               disabled={task.busy}
             />
           ) : (
             <View
               style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
             >
-              <Label style={{ color: "#C9D8EE", textAlign: "center" }}>
-                Opening your page…
+              <Label style={{ color: stageMuted, textAlign: "center" }}>
+                {rotated.failed || (size?.uri === displayUri && !ratio) ? "Could not open the page preview." : "Opening your page…"}
               </Label>
+              {(rotated.failed || (size?.uri === displayUri && !ratio)) && (
+                <Button title="Retry preview" secondary onPress={rotated.failed ? rotated.retry : () => setLoadAttempt((attempt) => attempt + 1)} />
+              )}
             </View>
           )}
           <View style={{ paddingHorizontal: 16, paddingTop: 8, gap: 12 }}>
@@ -488,55 +622,43 @@ export default function PageEditor() {
                 </View>
               </View>
             )}
-            <View style={{ flexDirection: "row" }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+              <StageAction
+                icon="scan-outline"
+                label="Detect edges"
+                disabled={task.busy || !hasEngine || !ratio || rotated.pending}
+                onPress={autoDetect}
+              />
               <StageAction
                 icon="return-up-back-outline"
                 label="Rotate left"
-                disabled={task.busy}
-                onPress={() => void rotate(-90)}
+                disabled={task.busy || !hasEngine}
+                onPress={() => setRecipe((current) => rotatePageEdit(current, -90))}
               />
               <StageAction
                 icon="return-up-forward-outline"
                 label="Rotate right"
-                disabled={task.busy}
-                onPress={() => void rotate(90)}
+                disabled={task.busy || !hasEngine}
+                onPress={() => setRecipe((current) => rotatePageEdit(current, 90))}
               />
               <StageAction
                 icon="expand-outline"
-                label="Select all"
+                label="Full page"
                 disabled={task.busy}
-                onPress={() => setCorners(defaultCorners())}
+                onPress={() => setRecipe((current) => ({ ...current, corners: defaultCorners() }))}
               />
               <StageAction
                 icon="options-outline"
                 label={fine ? "Hide adjust" : "Fine adjust"}
+                disabled={task.busy}
                 onPress={() => setFine(!fine)}
               />
             </View>
-            <FilterChips value={filter} onChange={setFilter} disabled={task.busy || !hasEngine} />
             <Button
-              title={filter === "none" ? "Crop" : `Crop & apply ${FILTERS.find((f) => f.id === filter)?.title.toLowerCase()}`}
-              disabled={task.busy || !hasEngine || !sized}
-              onPress={() => edit(filter !== "none")}
+              title="Continue to enhance"
+              disabled={task.busy || !hasEngine || !ratio || rotated.pending || rotated.failed}
+              onPress={() => setMode("enhance")}
             />
-            <View style={{ flexDirection: "row", gap: 10 }}>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title="Crop only"
-                  secondary
-                  disabled={task.busy || !hasEngine || !sized}
-                  onPress={() => edit(false)}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title="More tools"
-                  secondary
-                  disabled={task.busy}
-                  onPress={() => setMode("redact")}
-                />
-              </View>
-            </View>
             {!hasEngine && (
               <Label
                 style={{
@@ -554,18 +676,19 @@ export default function PageEditor() {
     );
   return (
     <WorkspaceScreen
-      title="Review your page"
-      subtitle="Your capture is already saved in its draft."
+      title={mode === "redact" ? "Redact page" : mode === "book" ? "Split book pages" : "Page tools"}
+      subtitle={pageCount}
     >
       <TaskStatus task={task} />
-      {original && page && <Button title="Restore original photo" secondary disabled={task.busy} onPress={() => void task.run(async () => { await replacePage(page, original); const next = (await listPages(draftId)).find(p => p.id === pageId)!; setPage(next); setUri(pageUri(next)); setCorners([0,0,1,0,1,1,0,1]); })} />}
+      <Button title="Back to crop" icon="crop-outline" secondary disabled={task.busy} onPress={exitOrReturn} />
+      {original && original !== uri && <Button title="Restore original photo" secondary disabled={task.busy} onPress={restoreOriginal} />}
       {uri && (
         <>
           <View style={{ flexDirection: "row", gap: 8 }}>
-            {(["crop", "redact", "book"] as const).map((value) => (
+            {(["redact", "book"] as const).map((value) => (
               <View style={{ flex: 1 }} key={value}>
                 <Button
-                  title={value}
+                  title={value === "redact" ? "Redact" : "Split book"}
                   secondary={mode !== value}
                   disabled={task.busy}
                   onPress={() => {
@@ -576,6 +699,7 @@ export default function PageEditor() {
               </View>
             ))}
           </View>
+          {mode !== "tools" && ratio && (
           <View
             onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
             style={{ width: "100%" }}
@@ -618,6 +742,10 @@ export default function PageEditor() {
                 ))}
             </View>
           </View>
+          )}
+          {mode !== "tools" && !ratio && (
+            <Label>{size?.uri === displayUri ? "Could not open the preview." : "Opening your page…"}</Label>
+          )}
           {!hasEngine && (
             <Card>
               <Label>{engineRequirement}</Label>
@@ -663,7 +791,7 @@ export default function PageEditor() {
                       {
                         text: "Apply",
                         style: "destructive",
-                        onPress: () => edit(),
+                        onPress: applyRedactions,
                       },
                     ],
                   )

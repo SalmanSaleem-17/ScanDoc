@@ -1,4 +1,4 @@
-import { View, useWindowDimensions } from "react-native";
+import { View } from "react-native";
 import { router, type Href } from "expo-router";
 import {
   Card,
@@ -8,12 +8,12 @@ import {
   Screen,
   Section,
   ToolTile,
+  useToolTileWidth,
   type IconName,
 } from "../../src/components/ui";
 import { useTheme, type Tone } from "../../src/theme/provider";
 import { useImport } from "../../src/features/documents/useImport";
 import { hasEngine } from "../../src/services/engine";
-import { createDraft } from "../../src/services/workspace";
 import { NativeAdCard } from "../../src/features/ads/NativeAdCard";
 
 type Tool = {
@@ -21,7 +21,7 @@ type Tool = {
   icon: IconName;
   tone: Tone;
   route?: Href;
-  action?: "import" | "imageToPdf";
+  action?: "import";
   native?: boolean;
 };
 // Grouped by what the person is holding: a page to capture, a document to
@@ -31,9 +31,9 @@ const groups: { title: string; tools: Tool[] }[] = [
     title: "Scan & capture",
     tools: [
       { name: "Scan workspace", icon: "scan-outline", tone: "blue", route: "/workspace" },
-      { name: "Image to PDF", icon: "images-outline", tone: "orange", action: "imageToPdf" },
+      { name: "Image to PDF", icon: "images-outline", tone: "orange", route: { pathname: "/workspace", params: { action: "photos" } }, native: true },
       { name: "Import Files", icon: "download-outline", tone: "cyan", action: "import" },
-      { name: "Edit Image", icon: "crop-outline", tone: "emerald", route: "/workspace", native: true },
+      { name: "Edit Image", icon: "crop-outline", tone: "emerald", route: { pathname: "/workspace", params: { action: "photos", mode: "edit" } }, native: true },
     ],
   },
   {
@@ -58,15 +58,10 @@ const groups: { title: string; tools: Tool[] }[] = [
 
 export default function Tools() {
   const { colors } = useTheme();
-  const { width } = useWindowDimensions();
-  const tile = Math.floor((Math.min(width, 860) - 40 - 36) / 4);
+  const tile = useToolTileWidth();
   const { importDocuments, progress } = useImport();
   function open(tool: Tool) {
     if (tool.action === "import") return void importDocuments();
-    if (tool.action === "imageToPdf")
-      return void createDraft("document")
-        .then((draft) => router.push({ pathname: "/draft/[id]", params: { id: draft.id } }))
-        .catch(() => {});
     if (tool.route) router.push(tool.route);
   }
   return (
@@ -84,7 +79,7 @@ export default function Tools() {
       {groups.map((group) => (
         <View key={group.title}>
           <Section title={group.title} />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12, rowGap: 18 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12, rowGap: 14 }}>
             {group.tools.map((tool) => (
               <View key={tool.name}>
                 <ToolTile

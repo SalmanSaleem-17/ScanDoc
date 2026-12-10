@@ -1,5 +1,5 @@
 import { Tabs, router } from "expo-router";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon, Label, type IconName } from "../../src/components/ui";
 import { useTheme } from "../../src/theme/provider";
@@ -15,10 +15,12 @@ const destinations: { route: string; title: string; icon: IconName; active: Icon
 export default function TabLayout() {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 370 || fontScale >= 1.3;
   return (
     <Tabs
       screenOptions={{ headerShown: false }}
-      tabBar={({ state, navigation }) => (
+      tabBar={({ state, navigateToTab }) => (
         <View
           style={{
             paddingBottom: Math.max(insets.bottom, 10),
@@ -64,12 +66,15 @@ export default function TabLayout() {
                     accessibilityRole="tab"
                     accessibilityState={{ selected }}
                     accessibilityLabel={item.title}
-                    onPress={() => navigation.navigate(item.route)}
+                    onPress={() => {
+                      const target = state.routes.find((route) => route.name === item.route);
+                      if (target) navigateToTab(target.key);
+                    }}
                     style={{ flex: 1, alignItems: "center", justifyContent: "center", minHeight: 64, gap: 4 }}
                   >
                     <Icon name={selected ? item.active : item.icon} color={selected ? colors.blue : colors.secondary} size={23} />
-                    <Label style={{ fontSize: 11, lineHeight: 14, fontWeight: selected ? "700" : "500", color: selected ? colors.blue : colors.secondary }}>
-                      {item.title}
+                  <Label style={{ textAlign: "center", fontSize: 11, lineHeight: 14, fontWeight: selected ? "700" : "500", color: selected ? colors.blueText : colors.secondary }}>
+                    {compact && item.route === "documents" ? "Docs" : item.title}
                     </Label>
                   </Pressable>
                   {index === 1 && (
@@ -96,9 +101,9 @@ export default function TabLayout() {
                           }),
                         }}
                       >
-                        <Icon name="scan-outline" color="white" size={28} />
+                        <Icon name="scan-outline" color={colors.onBlue} size={28} />
                       </View>
-                      <Label style={{ fontSize: 11, lineHeight: 14, fontWeight: "700", color: colors.blue, marginTop: 2 }}>
+                      <Label style={{ fontSize: 11, lineHeight: 14, fontWeight: "700", color: colors.blueText, marginTop: 2 }}>
                         Scan
                       </Label>
                     </Pressable>
