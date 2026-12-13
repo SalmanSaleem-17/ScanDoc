@@ -24,6 +24,8 @@
       ]
     },
     "plugins": [
+      "./plugins/withAndroidLtrLayout",
+      "./plugins/withR8KeepRuleCompat",
       "expo-router",
       "expo-sqlite",
       [
@@ -80,7 +82,7 @@
           "android": {
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
-            "extraProguardRules": "# ScanDoc engine: Expo modules are found by name and their view props by reflection.\n-keep class expo.modules.scandoc.** { *; }\n# OpenCV and Tesseract are called from JNI by class and method name.\n-keep class org.opencv.** { *; }\n-keep class com.googlecode.tesseract.android.** { *; }\n-keep class com.googlecode.leptonica.android.** { *; }\n# Keep the mapping readable for Play crash reports.\n-keepattributes SourceFile,LineNumberTable\n-renamesourcefileattribute SourceFile"
+            "extraProguardRules": "# ScanDoc engine: Expo modules are found by name and their view props by reflection.\n-keep class expo.modules.scandoc.** { *; }\n# OpenCV and Tesseract are called from JNI by class and method name.\n-keep class org.opencv.** { *; }\n-keep class com.googlecode.tesseract.android.** { *; }\n-keep class com.googlecode.leptonica.android.** { *; }\n# AndroidX Startup initializes WorkManager before React Native. Room and WorkManager construct these classes by reflection.\n-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class * extends androidx.work.InputMerger { <init>(); }\n# Keep the mapping readable for Play crash reports.\n-keepattributes SourceFile,LineNumberTable\n-renamesourcefileattribute SourceFile"
           }
         }
       ],
