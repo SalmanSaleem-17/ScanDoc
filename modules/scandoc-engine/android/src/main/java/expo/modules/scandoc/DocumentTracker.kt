@@ -93,7 +93,7 @@ class DocumentTracker {
       page.coverage>.88 -> "MOVE_FARTHER"
       page.perspective<.48 -> "REDUCE_ANGLE"
       page.sharpness<55 || motion>.012 || !same || now<focusUntil -> "HOLD_STEADY"
-      page.confidence<.78 -> "HOLD_STEADY"
+      page.confidence<.74 -> "HOLD_STEADY"
       else -> "READY"
     }
     if(reason=="READY") { if(stableSince==0L)stableSince=now;frames++ } else {stableSince=0;frames=0}

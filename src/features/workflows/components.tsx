@@ -216,12 +216,19 @@ export function Field({
   onChangeText,
   multiline = false,
   numeric = false,
+  secure = false,
+  maxLength,
+  placeholder,
 }: {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
   multiline?: boolean;
   numeric?: boolean;
+  /** A password: the characters are hidden and never suggested or corrected. */
+  secure?: boolean;
+  maxLength?: number;
+  placeholder?: string;
 }) {
   const { colors } = useTheme();
   return (
@@ -233,6 +240,12 @@ export function Field({
         onChangeText={onChangeText}
         multiline={multiline}
         keyboardType={numeric ? "decimal-pad" : "default"}
+        secureTextEntry={secure}
+        autoCapitalize={secure ? "none" : undefined}
+        autoCorrect={secure ? false : undefined}
+        maxLength={maxLength}
+        placeholder={placeholder}
+        placeholderTextColor={colors.secondary}
         style={{
           color: colors.text,
           borderWidth: 1,

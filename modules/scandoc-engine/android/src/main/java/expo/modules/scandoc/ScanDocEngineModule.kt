@@ -136,6 +136,13 @@ class ScanDocEngineModule : Module() {
               // watermark); empty means none. Drawn onto the page image, so it
               // survives any viewer and cannot be stripped as a PDF object.
               val watermark = args.optString("watermark", "").trim()
+              // The person's own choices: paper and margins, their watermark
+              // text across the page, and a password to open the file.
+              val layout = PdfWriter.Layout(args.optString("pageSize", "a4"), args.optDouble("margin", 0.0))
+              val password = args.optString("password", "").takeIf { it.isNotEmpty() }?.also { require(PdfWriter.validPassword(it)) }
+              val mark = args.optString("mark", "").trim().take(60)
+              val markOpacity = args.optDouble("markOpacity", 0.18).takeIf { it.isFinite() } ?: 0.18
+              val markTiled = args.optString("markStyle", "diagonal") == "tiled"
               val output = File(job, "document.pdf")
               val attempts = if (target > 0) listOf(1800 to 85, 1500 to 70, 1200 to 55, 950 to 40, 750 to 30) else listOf(2000 to 90)
               var usedWidth = 2000; var usedQuality = 90
@@ -143,19 +150,23 @@ class ScanDocEngineModule : Module() {
                 usedWidth = settings.first; usedQuality = settings.second
                 PdfWriter.write(output, sources.length(), { page ->
                   checkpoint()
-                  val bitmap = images.load(sources.getString(page), usedWidth).let { if (watermark.isEmpty()) it else images.stamp(it, watermark) }
+                  val bitmap = images.load(sources.getString(page), usedWidth)
+                    .let { if (mark.isEmpty()) it else images.overlayText(it, mark, markOpacity, markTiled) }
+                    .let { if (watermark.isEmpty()) it else images.stamp(it, watermark) }
                   try {
                     val jpeg = File(job, "page.jpg")
                     jpeg.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, usedQuality, it)) }
                     PdfWriter.Page(jpeg, bitmap.width, bitmap.height)
                   } finally { bitmap.recycle() }
-                }, { page -> progress(attempt * sources.length() + page, attempts.size * sources.length()) })
+                }, { page -> progress(attempt * sources.length() + page, attempts.size * sources.length()) }, layout, password)
                 if (target == 0L || output.length() <= target) break
               }
               File(job, "page.jpg").delete()
               JSONObject().put("uri", Uri.fromFile(output).toString()).put("size", output.length()).put("pages", sources.length()).put("targetMet", target == 0L || output.length() <= target).put("maxEdge", usedWidth).put("quality", usedQuality)
             }
             "reportPage" -> images.reportPage(args)
+            "sign" -> images.sign(args)
+            "idCard" -> images.idCard(args)
             else -> throw IllegalArgumentException("Unsupported operation")
           }
           checkpoint()

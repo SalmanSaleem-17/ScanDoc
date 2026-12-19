@@ -41,6 +41,7 @@ type CameraProps = ViewProps & {
 const NativeCamera = (hasLiveDetection ? requireNativeView("ScanDocEngine") : View) as ComponentType<CameraProps>;
 const PREVIEW_WATCHDOG_MS = __DEV__ ? 60_000 : 20_000;
 const CAPTURE_MODE_KEY = "scandoc.scanner.capture-mode";
+const GRID_KEY = "scandoc.scanner.grid";
 const guidance: Record<string, string> = {
   SEARCHING: "Fit all four corners in the frame",
   NEXT_PAGE: "Turn or lift the page, or tap the shutter",
@@ -73,6 +74,8 @@ export default function LiveScanner({ session, onUnavailable, onClose }: {
   const [ready, setReady] = useState(false);
   const [automatic, setAutomatic] = useState(true);
   const [modeLoaded, setModeLoaded] = useState(false);
+  // Rule-of-thirds lines over the preview, for squaring the page by eye.
+  const [grid, setGrid] = useState(false);
   const [light, setLight] = useState<Light>("off");
   const [lightMenu, setLightMenu] = useState(false);
   const [detection, setDetection] = useState<Detection>();
@@ -98,6 +101,9 @@ export default function LiveScanner({ session, onUnavailable, onClose }: {
     }).catch(() => {}).finally(() => {
       if (mounted) setModeLoaded(true);
     });
+    void AsyncStorage.getItem(GRID_KEY).then((value) => {
+      if (mounted && value === "on") setGrid(true);
+    }).catch(() => {});
     return () => { mounted = false; listener.remove(); };
   }, []);
 
@@ -126,6 +132,12 @@ export default function LiveScanner({ session, onUnavailable, onClose }: {
   function selectMode(value: boolean) {
     setAutomatic(value);
     void AsyncStorage.setItem(CAPTURE_MODE_KEY, value ? "auto" : "manual").catch(() => {});
+  }
+
+  function toggleGrid() {
+    const next = !grid;
+    setGrid(next);
+    void AsyncStorage.setItem(GRID_KEY, next ? "on" : "off").catch(() => {});
   }
 
   function capture(auto = false) {
@@ -184,8 +196,18 @@ export default function LiveScanner({ session, onUnavailable, onClose }: {
             <Mode title="Manual" selected={!automatic} disabled={!modeLoaded || session.busy} onPress={() => selectMode(false)} />
           </View>
         ) : (
-          <Label style={styles.small}>Manual camera · check edges after capture</Label>
+          <Label style={[styles.small, styles.manualNote]}>Manual camera · check edges after capture</Label>
         )}
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Grid lines"
+          accessibilityState={{ checked: grid }}
+          onPress={toggleGrid}
+          style={styles.gridToggle}
+        >
+          <Icon name="grid-outline" size={20} color={grid ? "#17D7FF" : "#FFFFFF"} />
+          <Label style={styles.small}>Grid</Label>
+        </Pressable>
       </View>
       <View style={styles.preview}>
         {live ? (
@@ -216,6 +238,14 @@ export default function LiveScanner({ session, onUnavailable, onClose }: {
             onMountError={onUnavailable}
             style={StyleSheet.absoluteFill}
           />
+        )}
+        {grid && ready && (
+          <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+            <View style={[styles.gridLine, { left: "33.333%", top: 0, bottom: 0, width: 1 }]} />
+            <View style={[styles.gridLine, { left: "66.667%", top: 0, bottom: 0, width: 1 }]} />
+            <View style={[styles.gridLine, { top: "33.333%", left: 0, right: 0, height: 1 }]} />
+            <View style={[styles.gridLine, { top: "66.667%", left: 0, right: 0, height: 1 }]} />
+          </View>
         )}
         {showGuide && <FrameGuide />}
         {__DEV__ && debug && detection && (
@@ -408,6 +438,9 @@ const styles = StyleSheet.create({
   segmented: { flexDirection: "row", padding: 3, gap: 3, backgroundColor: "#19283B", borderRadius: 24 },
   mode: { minWidth: 88, minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, paddingHorizontal: 12, borderRadius: 21 },
   modeSelected: { backgroundColor: "#17D7FF" },
+  manualNote: { paddingHorizontal: 66 },
+  gridToggle: { position: "absolute", right: 8, top: 0, bottom: 0, minWidth: 54, alignItems: "center", justifyContent: "center", gap: 3 },
+  gridLine: { position: "absolute", backgroundColor: "#FFFFFF73" },
   modeLabel: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
   modeLabelSelected: { color: "#07111F" },
   preview: { flex: 1, minHeight: 120, overflow: "hidden", backgroundColor: "#101C2E" },

@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from "react";
 import { Alert, Linking, Pressable, View } from "react-native";
 import { useFocusEffect } from "expo-router";
+import * as Application from "expo-application";
 import Constants from "expo-constants";
 import {
   Button,
@@ -33,6 +34,14 @@ import { lockNow } from "../../src/services/pin";
 import { router } from "expo-router";
 import { PREMIUM_FEATURES, describeTimeLeft, type PremiumFeature } from "../../src/features/ads/rewards.mjs";
 import { beginSystemFlow } from "../../src/features/ads/systemFlow";
+// The version name comes from app.json; the build number is the Play
+// versionCode that EAS raises on every production build. Showing both tells
+// two builds of the same version apart on a tester's phone.
+const version = Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? "";
+const versionLabel = Application.nativeBuildVersion
+  ? `Version ${version} (build ${Application.nativeBuildVersion})`
+  : `Version ${version}`;
+
 export default function Settings() {
   const { colors, mode, setMode } = useTheme();
   const { documents, refresh, lockedPaths, unlocked } = useDocuments();
@@ -315,7 +324,7 @@ export default function Settings() {
       <Card style={{ gap: 12 }}>
         <Label style={{ fontWeight: "600" }}>ScanDoc: Scanner, PDF & OCR</Label>
         <Label style={{ color: colors.secondary, fontSize: 13 }}>
-          {`Version ${Constants.expoConfig?.version ?? "1.0.0"}`}
+          {versionLabel}
         </Label>
       </Card>
     </Screen>

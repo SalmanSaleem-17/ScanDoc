@@ -63,6 +63,125 @@ class Images(private val context: Context, private val job: File) {
     return bitmap
   }
   /**
+   * The person's own watermark, drawn into the page pixels so no viewer can
+   * switch it off: one large line along the diagonal, or the text repeated
+   * across the whole page. Grey and translucent, so the page stays readable.
+   */
+  fun overlayText(source: Bitmap, text: String, opacity: Double, tiled: Boolean): Bitmap {
+    val bitmap = if (source.isMutable) source else source.copy(Bitmap.Config.ARGB_8888, true).also { source.recycle() }
+    val canvas = Canvas(bitmap)
+    val w = bitmap.width.toFloat(); val h = bitmap.height.toFloat()
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.argb((opacity.coerceIn(.05, .6) * 255).roundToInt(), 86, 96, 112)
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      textAlign = Paint.Align.CENTER
+    }
+    canvas.save()
+    if (!tiled) {
+      // Sized so the line spans most of the diagonal, whatever its length.
+      paint.textSize = 100f
+      val measured = paint.measureText(text).coerceAtLeast(1f)
+      paint.textSize = (100f * hypot(w, h) * 0.7f / measured).coerceIn(w * 0.03f, w * 0.17f)
+      canvas.rotate(-Math.toDegrees(atan2(h.toDouble(), w.toDouble())).toFloat(), w / 2, h / 2)
+      canvas.drawText(text, w / 2, h / 2 - (paint.ascent() + paint.descent()) / 2, paint)
+    } else {
+      paint.textSize = w * 0.042f
+      val stepX = paint.measureText(text) + w * 0.14f; val stepY = w * 0.2f
+      val reach = hypot(w, h) / 2
+      canvas.rotate(-30f, w / 2, h / 2)
+      var y = h / 2 - reach; var row = 0
+      while (y < h / 2 + reach + stepY) {
+        var x = w / 2 - reach - (if (row % 2 == 0) 0f else stepX / 2)
+        while (x < w / 2 + reach + stepX) { canvas.drawText(text, x, y, paint); x += stepX }
+        y += stepY; row++
+      }
+    }
+    canvas.restore()
+    return bitmap
+  }
+  /**
+   * Draws a hand-drawn signature or a text stamp into a box on the page. The
+   * box is given as fractions of the page; signature strokes as fractions of
+   * the box, so the same signature can be placed at any size.
+   */
+  fun sign(args: JSONObject): JSONObject {
+    val source = load(args.getString("uri"), 2600)
+    val bitmap = if (source.isMutable) source else source.copy(Bitmap.Config.ARGB_8888, true).also { source.recycle() }
+    try {
+      val box = args.getJSONArray("box"); require(box.length() == 4)
+      val x = box.getDouble(0); val y = box.getDouble(1); val bw = box.getDouble(2); val bh = box.getDouble(3)
+      require(listOf(x, y, bw, bh).all { it.isFinite() } && bw > .01 && bh > .004 && x > -1 && y > -1 && x + bw < 2 && y + bh < 2)
+      val rect = RectF((x * bitmap.width).toFloat(), (y * bitmap.height).toFloat(), ((x + bw) * bitmap.width).toFloat(), ((y + bh) * bitmap.height).toFloat())
+      val tint = args.optString("color", "#0B2A6F"); require(tint.matches(Regex("#[0-9a-fA-F]{6}")))
+      val ink = Color.parseColor(tint)
+      val canvas = Canvas(bitmap)
+      if (args.optString("kind", "signature") == "stamp") {
+        val text = args.getString("text").trim().take(40); require(text.isNotEmpty())
+        val line = rect.height() * 0.07f
+        val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = line; color = ink; alpha = 225 }
+        val inner = RectF(rect).apply { inset(line / 2, line / 2) }
+        canvas.drawRoundRect(inner, rect.height() * 0.16f, rect.height() * 0.16f, frame)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; alpha = 225; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); textAlign = Paint.Align.CENTER; textSize = rect.height() * 0.5f }
+        val room = rect.width() - line * 5
+        val measured = paint.measureText(text)
+        if (measured > room) paint.textSize *= room / measured
+        canvas.drawText(text, rect.centerX(), rect.centerY() - (paint.ascent() + paint.descent()) / 2, paint)
+      } else {
+        val strokes = args.getJSONArray("strokes"); require(strokes.length() in 1..600)
+        val weight = args.optDouble("weight", 1.0).takeIf { it.isFinite() }?.coerceIn(.4, 3.0) ?: 1.0
+        val width = (rect.width() * 0.012f * weight.toFloat()).coerceAtLeast(2f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = width; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; color = ink }
+        val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink }
+        var total = 0
+        for (index in 0 until strokes.length()) {
+          val points = strokes.getJSONArray(index); val count = points.length() / 2
+          require(points.length() % 2 == 0 && count >= 1); total += count; require(total <= 40000)
+          fun px(i: Int): Float { val v = points.getDouble(i * 2); require(v.isFinite() && v in -.5..1.5); return rect.left + (v * rect.width()).toFloat() }
+          fun py(i: Int): Float { val v = points.getDouble(i * 2 + 1); require(v.isFinite() && v in -.5..1.5); return rect.top + (v * rect.height()).toFloat() }
+          if (count == 1) { canvas.drawCircle(px(0), py(0), width * 0.6f, dot); continue }
+          // Curves through the midpoints, so a slow finger does not leave corners.
+          val path = Path(); path.moveTo(px(0), py(0))
+          for (i in 1 until count) path.quadTo(px(i - 1), py(i - 1), (px(i - 1) + px(i)) / 2, (py(i - 1) + py(i)) / 2)
+          path.lineTo(px(count - 1), py(count - 1))
+          canvas.drawPath(path, paint)
+        }
+      }
+      return JSONObject().put("uri", save(bitmap)).put("width", bitmap.width).put("height", bitmap.height)
+    } finally { bitmap.recycle() }
+  }
+  /**
+   * Both sides of a card on one A4 page, the way a photocopy shows them: the
+   * first image in the top half, the second in the bottom half. "card" draws
+   * the long side at 85.6 mm, the real size of an ID or bank card; "large"
+   * fills most of the page width for small print.
+   */
+  fun idCard(args: JSONObject): JSONObject {
+    val uris = args.getJSONArray("uris"); require(uris.length() in 1..2)
+    val large = args.optString("scale", "card") == "large"
+    val pageWidth = 1654; val pageHeight = 2339 // A4 at 200 dpi
+    val page = Bitmap.createBitmap(pageWidth, pageHeight, Bitmap.Config.ARGB_8888)
+    try {
+      val canvas = Canvas(page); canvas.drawColor(Color.WHITE)
+      val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+      val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f; color = Color.rgb(196, 202, 212) }
+      val long = if (large) pageWidth * 0.72f else pageWidth * 85.6f / 210f
+      val slot = pageHeight / 2f
+      for (index in 0 until uris.length()) {
+        val card = load(uris.getString(index), 1600)
+        try {
+          var scale = long / maxOf(card.width, card.height)
+          scale = minOf(scale, pageWidth * 0.9f / card.width, slot * 0.9f / card.height)
+          val w = card.width * scale; val h = card.height * scale
+          val cx = pageWidth / 2f; val cy = if (uris.length() == 1) pageHeight * 0.3f else slot * (index + 0.5f)
+          val rect = RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+          canvas.drawBitmap(card, null, rect, paint)
+          canvas.drawRect(rect, edge)
+        } finally { card.recycle() }
+      }
+      return JSONObject().put("uri", save(page)).put("width", pageWidth).put("height", pageHeight)
+    } finally { page.recycle() }
+  }
+  /**
    * Enhancement presets, named the way people pick them:
    *  auto   – evens out shadows and lighting that falls off across the page,
    *           so the paper is one white instead of grey in a corner, then a

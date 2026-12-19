@@ -55,21 +55,22 @@ export async function chooseExportDirectory(): Promise<string | null> {
   return permission.directoryUri;
 }
 
-async function writeCopy(document: LocalDocument, directory: string) {
-  const name = exportFileName(document.name, document.kind);
-  const target = await StorageAccessFramework.createFileAsync(
-    directory,
-    name,
-    mimeOf(document),
-  );
-  const data = await readAsStringAsync(documentUri(document), {
+async function writeCopy(source: string, name: string, mimeType: string, directory: string) {
+  const target = await StorageAccessFramework.createFileAsync(directory, name, mimeType);
+  const data = await readAsStringAsync(source, {
     encoding: EncodingType.Base64,
   });
   await writeAsStringAsync(target, data, { encoding: EncodingType.Base64 });
   return { status: "saved" as const, uri: target, name };
 }
 
-export async function saveToDevice(document: LocalDocument): Promise<SaveOutcome> {
+/**
+ * Saves any file of the app's own (a library document, or a result that is
+ * deliberately not kept in the library, such as a password-protected PDF) to
+ * the folder the person chose. `name` carries no extension: the storage
+ * provider adds one from the MIME type.
+ */
+export async function saveFileToDevice(source: string, name: string, mimeType: string): Promise<SaveOutcome> {
   let directory = await exportDirectory();
   let chosenNow = false;
   if (!directory) {
@@ -78,7 +79,7 @@ export async function saveToDevice(document: LocalDocument): Promise<SaveOutcome
     if (!directory) return { status: "cancelled" };
   }
   try {
-    return await writeCopy(document, directory);
+    return await writeCopy(source, name, mimeType, directory);
   } catch (error) {
     // A remembered folder can be deleted, or its grant revoked, since it was
     // chosen. Forget it and ask once more; a fresh choice that still fails is
@@ -87,8 +88,12 @@ export async function saveToDevice(document: LocalDocument): Promise<SaveOutcome
     await AsyncStorage.removeItem(EXPORT_DIR_KEY).catch(() => {});
     const next = await chooseExportDirectory();
     if (!next) return { status: "cancelled" };
-    return writeCopy(document, next);
+    return writeCopy(source, name, mimeType, next);
   }
+}
+
+export function saveToDevice(document: LocalDocument): Promise<SaveOutcome> {
+  return saveFileToDevice(documentUri(document), exportFileName(document.name, document.kind), mimeOf(document));
 }
 
 // Images belong in the gallery, where every other app looks for them; PDFs

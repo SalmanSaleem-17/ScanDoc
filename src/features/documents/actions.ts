@@ -68,3 +68,10 @@ export async function shareDocument(document: LocalDocument) {
     dialogTitle: document.name,
   });
 }
+/** Opens the share sheet for a file that is not a library document. */
+export async function shareFile(uri: string, mimeType: string, title: string) {
+  if (!(await Sharing.isAvailableAsync()))
+    throw new Error("Sharing is unavailable on this device.");
+  beginSystemFlow();
+  await Sharing.shareAsync(uri, { mimeType, dialogTitle: title });
+}

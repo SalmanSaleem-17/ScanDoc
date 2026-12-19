@@ -34,6 +34,7 @@ const groups: { title: string; tools: Tool[] }[] = [
       { name: "Image to PDF", icon: "images-outline", tone: "orange", route: { pathname: "/workspace", params: { action: "photos" } }, native: true },
       { name: "Import Files", icon: "download-outline", tone: "cyan", action: "import" },
       { name: "Edit Image", icon: "crop-outline", tone: "emerald", route: { pathname: "/workspace", params: { action: "photos", mode: "edit" } }, native: true },
+      { name: "ID Card", icon: "card-outline", tone: "violet", route: "/id-card", native: true },
     ],
   },
   {
@@ -42,6 +43,7 @@ const groups: { title: string; tools: Tool[] }[] = [
       { name: "Read Text (OCR)", icon: "text-outline", tone: "green", route: "/ocr", native: true },
       { name: "Receipts", icon: "receipt-outline", tone: "orange", route: "/receipts" },
       { name: "Compare", icon: "git-compare-outline", tone: "violet", route: "/compare", native: true },
+      { name: "Sign & Stamp", icon: "create-outline", tone: "blue", route: "/sign", native: true },
     ],
   },
   {
@@ -52,6 +54,9 @@ const groups: { title: string; tools: Tool[] }[] = [
       { name: "PDF to Images", icon: "image-outline", tone: "cyan", route: "/pdf-to-image", native: true },
       { name: "Compress PDF", icon: "contract-outline", tone: "purple", route: "/export-size", native: true },
       { name: "Compress Image", icon: "resize-outline", tone: "blue", route: "/compress" },
+      { name: "Protect PDF", icon: "lock-closed-outline", tone: "red", route: "/protect", native: true },
+      { name: "Watermark", icon: "water-outline", tone: "cyan", route: "/watermark", native: true },
+      { name: "Page Size", icon: "document-outline", tone: "green", route: "/page-size", native: true },
     ],
   },
 ];

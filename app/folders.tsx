@@ -16,8 +16,10 @@ import { FolderArt } from "../src/components/art";
 import { useTheme } from "../src/theme/provider";
 import { useDocuments } from "../src/features/documents/provider";
 import { DocumentCard } from "../src/features/documents/DocumentCard";
+import { DocumentMultiPicker } from "../src/features/documents/DocumentMultiPicker";
 import { PinGate, usePinExists, type PinMode } from "../src/features/documents/PinGate";
 import {
+  assignFolder,
   createFolder,
   deleteFolder,
   folderChildren,
@@ -27,6 +29,7 @@ import {
 } from "../src/services/folders";
 import { isLockedPath, nameOf, parentOf, segments } from "../src/services/folderPaths.mjs";
 import { lockNow } from "../src/services/pin";
+import { forEachDocument } from "../src/services/storage";
 
 // The folder browser: one level at a time, like a file manager. A folder can
 // hold sub-folders and documents; Study/Math, Land, Personal. Locking a
@@ -40,6 +43,7 @@ export default function Folders() {
   const [children, setChildren] = useState<FolderChild[]>([]);
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [pin, setPin] = useState<{ mode: PinMode; then: () => void } | null>(null);
   const pinExists = usePinExists(pin);
@@ -92,8 +96,28 @@ export default function Folders() {
       );
   }
   const blocked = lockedHere && !unlocked;
+  // Stable identities, so the picker's list and back handler are not rebuilt
+  // on every render of this screen.
+  const alreadyHere = useCallback(
+    (id: string) => (folderOf[id] ?? "").toLowerCase() === path.toLowerCase(),
+    [folderOf, path],
+  );
+  const closePicker = useCallback(() => setAdding(false), []);
+  function addDocuments(ids: string[]) {
+    setAdding(false);
+    void act(async () => {
+      const failed = await forEachDocument(ids, (id) => assignFolder(id, path));
+      if (failed.length)
+        throw new Error(
+          failed.length === ids.length
+            ? "Nothing was moved. Try again."
+            : `${failed.length} of ${ids.length} could not be moved. The rest are in ${here}.`,
+        );
+    }, "Could not add the documents");
+  }
   return (
-    <Screen scroll={false}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <Screen scroll={false} hideFromAccessibility={adding}>
       <Header
         title={here}
         subtitle={
@@ -236,7 +260,7 @@ export default function Folders() {
                     title={crumbs.length ? `${here} is empty` : "No folders yet"}
                     description={
                       crumbs.length
-                        ? "Add a sub-folder, or move documents here from Documents (long-press to select, then Folder)."
+                        ? "Tap Add documents to put documents in this folder, or add a sub-folder."
                         : "Create folders like Study, Land or Personal, then sub-folders such as Study › Math. Lock a folder with a PIN to keep it private."
                     }
                   />
@@ -245,6 +269,11 @@ export default function Folders() {
               </View>
             }
           />
+          {crumbs.length > 0 && (
+            <View style={{ paddingTop: 8 }}>
+              <Button title="Add documents" icon="add-circle-outline" onPress={() => setAdding(true)} />
+            </View>
+          )}
           <View style={{ flexDirection: "row", gap: 8, paddingTop: 8 }}>
             <IconAction
               name="add-outline"
@@ -316,5 +345,18 @@ export default function Folders() {
         }}
       />
     </Screen>
+      {adding && !blocked && (
+        <DocumentMultiPicker
+          title={`Add to ${here}`}
+          hint="Documents in another folder move here."
+          confirmTitle={(count) =>
+            count ? `Add ${count} ${count === 1 ? "document" : "documents"} to ${here}` : "Choose documents"
+          }
+          exclude={alreadyHere}
+          onClose={closePicker}
+          onConfirm={addDocuments}
+        />
+      )}
+    </View>
   );
 }
