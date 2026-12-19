@@ -118,13 +118,35 @@ export default function Home() {
           />
         }
         actions={
-          <View style={{ flexDirection: "row", gap: 10 }}>
+          // One white pill holding all three actions; short dividers keep them
+          // reading as separate buttons.
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              borderRadius: 25,
+              backgroundColor: colors.surface,
+              borderWidth: 1,
+              borderColor: colors.border,
+              paddingHorizontal: 2,
+            }}
+          >
             <IconButton
+              plain
+              name="folder-outline"
+              label="Folders"
+              onPress={() => router.push("/folders")}
+            />
+            <View style={{ width: 1, height: 20, backgroundColor: colors.border }} />
+            <IconButton
+              plain
               name="search-outline"
               label="Search documents"
               onPress={() => router.navigate({ pathname: "/documents", params: { focusSearch: String(Date.now()) } })}
             />
+            <View style={{ width: 1, height: 20, backgroundColor: colors.border }} />
             <IconButton
+              plain
               name="settings-outline"
               label="Settings"
               onPress={() => router.push("/settings")}

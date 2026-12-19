@@ -114,14 +114,19 @@ export function BrandHeader({
     <View style={styles.header}>
       {logo}
       <View style={{ flex: 1 }}>
+        {/* Three header buttons leave little width on a narrow phone, so the
+            title shrinks to fit and the subtitle truncates instead of wrapping. */}
         <Text
           accessibilityRole="header"
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}
           style={{ fontSize: 23, lineHeight: 27, fontWeight: "800", letterSpacing: -0.6, color: colors.text }}
         >
           Scan
           <Text style={{ color: colors.blueText }}>Doc</Text>
         </Text>
-        <Label style={{ color: colors.secondary, fontSize: 12, lineHeight: 16 }}>
+        <Label numberOfLines={1} style={{ color: colors.secondary, fontSize: 12, lineHeight: 16 }}>
           Scanner, PDF & OCR
         </Label>
       </View>
